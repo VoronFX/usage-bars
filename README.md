@@ -45,6 +45,7 @@ Other commands:
 | `/usage-bars fade on\|off` | Whether bars draw the fill outside their bright span faint (on by default). |
 | `/usage-bars cache drain\|fill` | Whether the cache bar shrinks as the cache ages (`drain`, the default) or fills up (`fill`). |
 | `/usage-bars refresh` | Re-reads MCP servers, context and usage limits now, without waiting for the next prompt. Servers no longer in the session drop out of the list. |
+| `/usage-bars demo [<name>\|off]` | Shows sample data instead of this session's, to try layouts and colors: `sample` (a warm cache) or `expired` (late in the 5-hour window, the cache expired). Settings changed during a demo aren't saved. `/usage-bars demo off` goes back. |
 | `/usage-bars` or `/usage-bars help` | Shows the syntax, every section and examples. |
 
 The settings are saved and apply to every open session.
@@ -153,6 +154,7 @@ Auto-update is off by default for third-party marketplaces. To turn it on, go to
 .claude-plugin/marketplace.json  makes this repo installable as a marketplace
 hooks/hooks.json                 registers the mod module
 hooks/register.tsx               the mod
+hooks/demo.ts                    sample data for /usage-bars demo
 types/index.d.ts                 plugin state types
 tests/                           render and command tests
 previews/                        screenshots, each named after its layout command

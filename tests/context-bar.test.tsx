@@ -840,6 +840,38 @@ test('a compaction refreshes the context and the cache and moves the prompt’s 
   expect(state.get('promptCache')).toBe(null)
 })
 
+test('a demo shows sample data no live reading replaces, keeps settings changes unsaved, and ends on request', async ($, on) => {
+  const { state, store } = backend(on, SEED)
+  store.set('order', ['5h', 'caffeine'])
+  store.set('lastReading', SEED.reading)
+  on('clock.after', () => ({ value: undefined }))
+  on('session.measure', (_, e) => ({ changed: (e as { changed: UsageUnit[] }).changed }))
+  on('session.usage', () => usageWith(0))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('tool.list', () => ({ value: [] }))
+  const run = async (args: string) => (await $.command.run({ command: 'usage-bars', args } as never)).text ?? ''
+
+  expect(await run('demo')).toContain('Demos: sample (')
+  expect(await run('demo sample')).toContain('Showing the sample demo')
+  await $.session.measure({
+    context: { window: 200000 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 80, resetsAt: '2030-01-01T00:00:00Z' }],
+    changed: ['rateLimits'],
+  } as never)
+  expect(await run('layout 5h caffeine')).toContain('Demo: sample')
+  expect(store.get('order')).toEqual(['5h', 'caffeine'])
+  const ui = await mount($, 'vscode')
+  for (const text of ['35%', '3h 29m', 'on · poke in 38m · forked 22m ago']) {
+    expect((await ui.find({ type: 'Text', text }))?.text).toBe(text)
+  }
+  await ui.unmount()
+
+  expect(await run('demo off')).toContain('Demo off')
+  expect(state.get('order')).toEqual(['5h', 'caffeine'])
+  expect((state.get('reading') as { limits: { percentUsed: number }[] }).limits[0]?.percentUsed).toBe(40)
+  expect((state.get('context') as { used: number }).used).toBe(20000)
+})
+
 const cacheBar = async (ui: Awaited<ReturnType<typeof mount>>) => {
   const fill = await ui.find({ key: 'fill' })
   return [fill?.props.width, fill?.props.backgroundColor]

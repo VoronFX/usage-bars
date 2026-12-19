@@ -27,6 +27,7 @@ import type {
   Theme,
   WindowStart,
 } from '../types'
+import { DEMOS, demoData } from './demo'
 
 const reading = atom({ plugin: 'usage-bars', key: 'reading' } as const, null)
 const windowStart = atom({ plugin: 'usage-bars', key: 'windowStart' } as const, null)
@@ -44,6 +45,7 @@ const theme = atom({ plugin: 'usage-bars', key: 'theme' } as const, 'dark')
 const contextColors = atom({ plugin: 'usage-bars', key: 'contextColors' } as const, 'single')
 const fade = atom({ plugin: 'usage-bars', key: 'fade' } as const, true)
 const cacheMode = atom({ plugin: 'usage-bars', key: 'cacheMode' } as const, 'drain')
+const demo = atom({ plugin: 'usage-bars', key: 'demo' } as const, null)
 
 // The settings live in the shared store so they survive restarts and reach every open session within SYNC_MS.
 const ORDER_KEY = 'order'
@@ -80,6 +82,12 @@ const isSection = (value: unknown): value is Section => SECTIONS.includes(value 
 const isOrderToken = (value: unknown): value is OrderToken => value === '|' || isSection(value)
 const sameList = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((s, i) => s === b[i])
 
+const isDemo = async ($: EngineInterface) => (await read($, demo)) !== null
+// A demo is for trying things out: settings changed during it apply until it ends.
+const saveSetting = async ($: EngineInterface, key: string, value: unknown) => {
+  if (!(await isDemo($))) await $.store.set(key, value)
+}
+
 const loadSettings = async ($: EngineInterface) => {
   const savedOrder = await $.store.get(ORDER_KEY)
   if (Array.isArray(savedOrder)) {
@@ -111,6 +119,9 @@ const HELP = `/usage-bars                     this help (also /usage-bars help)
                                   drain     shrinks as the cache ages, "cold" once expired
                                   fill      grows as the cache ages, "expired" once full
 /usage-bars refresh             re-read MCP servers, context and usage limits now
+/usage-bars demo [<name>|off]   show sample data instead of this session's (list the
+                                samples, show one, or go back); settings changed
+                                meanwhile aren't saved
 
 Writing a layout
   Each word is one row. "c" (or "|") starts the next column.
@@ -169,7 +180,7 @@ const readSettings = async ($: EngineInterface): Promise<Settings> => ({
   cacheMode: await readCacheMode($),
 })
 
-const describeSettings = (settings: Settings) => {
+const describeSettings = (settings: Settings, demoName?: string) => {
   const effective = settings.order.length > 0 ? settings.order : DEFAULT_LAYOUT
   const notInLayout = SECTIONS.filter(s => !effective.includes(s))
   return [
@@ -179,6 +190,7 @@ const describeSettings = (settings: Settings) => {
     `Context bar: ${settings.contextColors}.`,
     `Fading: ${settings.fade ? 'on' : 'off'}.`,
     `Cache bar: ${settings.cacheMode}.`,
+    ...(demoName ? [`Demo: ${demoName} (settings aren't saved until "/usage-bars demo off").`] : []),
     'Run "/usage-bars help" for how to change it.',
   ].join(' ')
 }
@@ -188,33 +200,38 @@ const ON_OFF: Record<string, boolean> = { on: true, off: false }
 const runCommand = async ($: EngineInterface, args: string) => {
   const [verb, ...rest] = args.replace(/\|/g, ' | ').trim().toLowerCase().split(/\s+/).filter(Boolean)
   const settings = await readSettings($)
+  const demoName = (await read($, demo))?.name
+  const describe = (next: Settings) => describeSettings(next, demoName)
   const [word] = rest
 
   if (verb === undefined) return HELP
-  if (verb === 'refresh' && rest.length === 0) return refreshAll($)
+  if (verb === 'demo' && rest.length <= 1) return runDemo($, word)
+  if (verb === 'refresh' && rest.length === 0) {
+    return demoName ? 'The demo is on: run "/usage-bars demo off" first.' : refreshAll($)
+  }
   if (verb === 'theme' && rest.length === 1 && isTheme(word)) {
     await update($, theme, () => word)
-    await $.store.set(THEME_KEY, word)
-    return describeSettings({ ...settings, theme: word })
+    await saveSetting($, THEME_KEY, word)
+    return describe({ ...settings, theme: word })
   }
   if (verb === 'context' && rest.length === 1 && isContextColors(word)) {
     await update($, contextColors, () => word)
-    await $.store.set(CONTEXT_COLORS_KEY, word)
-    return describeSettings({ ...settings, contextColors: word })
+    await saveSetting($, CONTEXT_COLORS_KEY, word)
+    return describe({ ...settings, contextColors: word })
   }
   const isOn = word === undefined ? undefined : ON_OFF[word]
   if (verb === 'fade' && rest.length === 1 && isOn !== undefined) {
     await update($, fade, () => isOn)
-    await $.store.set(FADE_KEY, isOn)
-    return describeSettings({ ...settings, fade: isOn })
+    await saveSetting($, FADE_KEY, isOn)
+    return describe({ ...settings, fade: isOn })
   }
   if (verb === 'cache' && rest.length === 1 && isCacheMode(word)) {
     await update($, cacheMode, () => word)
-    await $.store.set(CACHE_MODE_KEY, word)
-    return describeSettings({ ...settings, cacheMode: word })
+    await saveSetting($, CACHE_MODE_KEY, word)
+    return describe({ ...settings, cacheMode: word })
   }
   if (verb !== 'layout') return HELP
-  if (rest.length === 0) return describeSettings(settings)
+  if (rest.length === 0) return describe(settings)
 
   let next: OrderToken[]
   if (rest.length === 1 && rest[0] === 'reset') {
@@ -230,9 +247,58 @@ const runCommand = async ($: EngineInterface, args: string) => {
   }
 
   await update($, order, () => next)
-  await $.store.set(ORDER_KEY, next)
+  await saveSetting($, ORDER_KEY, next)
   await armCacheRedraw($)
-  return describeSettings({ ...settings, order: next })
+  return describe({ ...settings, order: next })
+}
+
+const DEMO_NAMES = Object.keys(DEMOS)
+const runDemo = async ($: EngineInterface, name: string | undefined) => {
+  if (name === 'off') {
+    if (!(await isDemo($))) return 'No demo is on.'
+    await leaveDemo($)
+    return "Demo off: back to this session's data and your saved settings."
+  }
+  const chosen = name === undefined ? undefined : DEMOS[name]
+  if (!name || !chosen) {
+    const list = DEMO_NAMES.map(demoName => `${demoName} (${DEMOS[demoName]?.description})`).join('; ')
+    return `${name ? `No demo "${name}". ` : ''}Demos: ${list}. Run "/usage-bars demo <name>" to show one and "/usage-bars demo off" to go back.`
+  }
+  const data = demoData(chosen, await $.clock.now())
+  await update($, demo, () => ({ name, caffeine: data.caffeine }))
+  await update($, reading, () => data.reading)
+  await update($, windowStart, () => data.windowStart)
+  await update($, promptStart, () => data.promptStart)
+  await update($, promptEnd, () => data.promptEnd)
+  await update($, context, () => data.context)
+  await update($, contextStart, () => data.contextStart)
+  await update($, mcp, () => data.mcp)
+  await update($, promptCache, () => data.promptCache)
+  await armCacheRedraw($)
+  return `Showing the ${name} demo: ${chosen.description}. Settings changed now aren't saved; "/usage-bars demo off" goes back.`
+}
+
+// Everything a demo replaced is read again, and the settings drop what was changed during it.
+const leaveDemo = async ($: EngineInterface) => {
+  await update($, demo, () => null)
+  await update($, order, () => [])
+  await update($, theme, () => 'dark')
+  await update($, contextColors, () => 'single')
+  await update($, fade, () => true)
+  await update($, cacheMode, () => 'drain')
+  await update($, reading, () => null)
+  await update($, windowStart, () => null)
+  await update($, promptStart, () => null)
+  await update($, promptEnd, () => null)
+  await update($, context, () => null)
+  await update($, contextStart, () => null)
+  await update($, mcp, () => [])
+  await syncFromStore($)
+  await restorePromptMarks($)
+  await refreshMcp($)
+  await refreshLive($)
+  $.clock.after(0, () => refreshIfStale($))
+  $.clock.after(0, () => refreshMcp($, { probe: true }))
 }
 
 // 'summary' estimates locally from the last response; 'full' would send a token-count request per tool and memory
@@ -258,7 +324,7 @@ const refreshLive = async ($: EngineInterface) => {
 }
 
 const saveContext = async ($: EngineInterface, window: SessionContextBreakdown | undefined) => {
-  if (!window) return
+  if (!window || (await isDemo($))) return
   const segments: ContextSegment[] = []
   for (const { id, name, tokens, color, kind } of window.categories) {
     if (kind !== 'deferred' && tokens > 0) segments.push({ ...(id ? { id } : {}), name, tokens, color, kind })
@@ -330,6 +396,7 @@ const isSameServer = (a: McpServer, b: McpServer | undefined) =>
 // shows once `probe` asks after it, and keeps its problem until asked again. `reset` forgets servers seen earlier, so
 // one removed from the session drops out instead of reading "disconnected".
 const refreshMcp = async ($: EngineInterface, { reset = false, probe = false } = {}) => {
+  if (await isDemo($)) return
   const counts = new Map<string, number>()
   for (const tool of await $.tool.list()) {
     if (!tool.mcp) continue
@@ -524,7 +591,9 @@ const numberOr0 = (value: unknown) => (typeof value === 'number' ? value : 0)
 
 type Loose = Record<string, unknown> | null | undefined
 const readCaffeine = async ($: EngineInterface): Promise<Caffeine> => {
-  const view = ((await $.state.get(CAFFEINE_VIEW as never).catch(() => ({}))) as { value?: Loose }).value
+  const view =
+    (await read($, demo))?.caffeine ??
+    ((await $.state.get(CAFFEINE_VIEW as never).catch(() => ({}))) as { value?: Loose }).value
   if (view && CAFFEINE_STATUSES.includes(view.status as CaffeineStatus)) {
     return {
       status: view.status as CaffeineStatus,
@@ -603,6 +672,7 @@ const isReading = (value: unknown): value is Reading =>
 // spend the same plan. Every session saves its readings to the shared store; adopt a newer one from there.
 const SYNC_MS = 15_000
 const syncFromStore = async ($: EngineInterface) => {
+  if (await isDemo($)) return
   await loadSettings($)
   const savedStart = await $.store.get(WINDOW_START_KEY)
   if (isWindowStart(savedStart)) await adoptWindowStart($, savedStart)
@@ -682,6 +752,7 @@ const armCacheRedraw = async ($: EngineInterface) => {
 }
 
 const savePromptCache = async ($: EngineInterface, cache: SessionPromptCache | undefined) => {
+  if (await isDemo($)) return
   const next = toCacheReading(cache)
   await update($, promptCache, current =>
     current?.ttl === next?.ttl && current?.expiresAt === next?.expiresAt ? current : next,
@@ -879,6 +950,7 @@ const restorePromptMarks = async ($: EngineInterface) => {
 }
 
 const saveReading = async ($: EngineInterface, measured: Reading) => {
+  if (await isDemo($)) return
   const previous = (await read($, reading))?.limits ?? []
   const fresh: Reading = { limits: mergeLimits(previous, measured.limits, measured.at), at: measured.at }
   await update($, reading, () => fresh)
@@ -945,6 +1017,7 @@ const refreshUsage = async ($: EngineInterface, now: number): Promise<number | u
 }
 
 const refreshIfStale = async ($: EngineInterface) => {
+  if (await isDemo($)) return
   const now = await $.clock.now()
   const newest = await read($, reading)
   if (newest && now - newest.at < STALE_MS) return
@@ -1140,7 +1213,7 @@ export const register: Register = on => {
       name: 'usage-bars',
       description: 'Show or set the usage-bars layout and look, or refresh what it shows',
       argumentHint:
-        '[layout <section>… c <section>… | layout reset | theme dark|light | context single|category|dialog | fade on|off | cache drain|fill | refresh | help]',
+        '[layout <section>… c <section>… | layout reset | theme dark|light | context single|category|dialog | fade on|off | cache drain|fill | refresh | demo [<name>|off] | help]',
       immediate: true,
     })
 
@@ -1230,7 +1303,7 @@ export const register: Register = on => {
   // Servers also connect and drop between turns (/mcp, /reload-plugins); the SYNC_MS timer catches those.
   on('turn.start', async ($, e, next) => {
     await syncFromStore($)
-    if (e.agentId === undefined) {
+    if (e.agentId === undefined && !(await isDemo($))) {
       // Typed prompts only move the start: a continuation is part of the prompt that started it, and runs again. So are
       // a background task's notification, and a prompt sent while the last one's subagents still work: the span goes
       // on from where that one began.
@@ -1255,6 +1328,7 @@ export const register: Register = on => {
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
+    if (await isDemo($)) return result
     // A subagent still at work when the main turn ends (a background one, or one sent to the background) is part of
     // the prompt, so the end waits for the last of them.
     const endPrompt = async () => {

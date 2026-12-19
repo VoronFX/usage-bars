@@ -38,6 +38,9 @@ export type ContextReading = { segments: ContextSegment[]; used: number; max: nu
  */
 export type CacheReading = { expiresAt?: number; ttl: '5m' | '1h' }
 
+/** The sample `/usage-bars demo` shows: its name, and the cache-caffeine `view` it stands in for that plugin's. */
+export type DemoState = { name: string; caffeine: Record<string, unknown> }
+
 /** What `/usage-bars layout` places. */
 export type Section = '5h' | 'week' | 'fable' | 'cache' | 'context' | 'categories' | 'mcp' | 'caffeine'
 
@@ -141,6 +144,8 @@ declare module 'claude-code' {
       fade: boolean
       /** `drain` until set. */
       cacheMode: CacheMode
+      /** While set, the bars show sample data, no live reading replaces it and settings changes aren't saved. */
+      demo: DemoState | null
     }
   }
 }
