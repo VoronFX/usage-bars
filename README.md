@@ -2,7 +2,7 @@
 
 A unofficial Claude Code mod that shows your plan limits, context window and MCP server status in a compact panel above the prompt, so you don't have to open `/usage` or `/context` to check them.
 
-![Usage bars above the prompt in the VS Code extension](previews/default.png)
+<p align="center"><img src="previews/default.png" alt="Usage bars above the prompt in the VS Code extension"></p>
 
 ## What it shows
 
@@ -20,6 +20,14 @@ The panel is made of sections. You choose which ones appear and where (see [Layo
 | `caffeine` | What the [cache-caffeine](https://github.com/lperezmo/cache-caffeine) plugin is doing. With the [VoronFX fork](https://github.com/VoronFX/cache-caffeine) it shows the next poke, how long ago the last one went (`forked 12m ago` for a fork, `poked` for a turn), a pause and the usage line behind it, a cold cache, how long it stays on and a booked wake. Switch it with `/caffeine`: that plugin draws its own row only in the terminal and the desktop app. The original plugin shows only on or off and how long; it reads off until first switched on, or when it isn't installed. |
 
 Limit bars and the single-color context bar turn Claude orange from 80%. Countdowns update every minute. The faint parts can be turned off with `/usage-bars fade off`, which draws each bar's whole fill bright. A spend limit, when your plan has one, gets its own row under the panel.
+
+Late in a 5-hour window: the 5h bar orange, the cache expired, cache-caffeine paused until the window resets.
+
+![Late in the 5-hour window, the cache expired and caffeine paused](previews/demo%20expired.png)
+
+With `/usage-bars fade off`:
+
+![Each bar's whole fill bright with fading off](previews/fade%20off.png)
 
 ## Layout
 
@@ -60,6 +68,22 @@ The settings are saved and apply to every open session.
 
 The `categories` legend uses the fixed category colors in `single` and `category`, and the dialog's in `dialog`.
 
+![The single-color context bar](previews/context%20single.png)
+
+![The context bar in category colors](previews/context%20category.png)
+
+![The context bar in the dialog's colors](previews/context%20dialog.png)
+
+### Cache bar
+
+By default the cache bar drains as the cache ages. `/usage-bars cache fill` makes it fill up instead and read `expired` once full.
+
+![The cache bar draining](previews/cache%20drain.png)
+
+![The cache bar filling](previews/cache%20fill.png)
+
+![The filling cache bar once the cache has expired](previews/cache%20fill%20expired.png)
+
 ### Light themes
 
 Mods can't detect whether your editor theme is light or dark, so the bars use VS Code's Dark+ colors until you run `/usage-bars theme light`. That switches the bar track and the context category colors to VS Code's Light+ values. Text and status dots already follow your theme.
@@ -68,9 +92,15 @@ Mods can't detect whether your editor theme is light or dark, so the bars use VS
 /usage-bars theme light
 ```
 
-![Default layout with the light theme](previews/default_light.png)
+![The layout at the top with the light theme](previews/default_light.png)
 
 ### Examples
+
+**Caffeine and cache.** The layout in the screenshot at the top: cache-caffeine, then the limits on the left, MCP, context and the cache on the right.
+
+```
+/usage-bars layout caffeine 5h week c caffeine 5h week c mcp context cache c mcp context cache
+```
 
 **Default.** Limits and MCP on the left, context with two lines of categories on the right.
 
