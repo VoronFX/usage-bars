@@ -1,0 +1,11 @@
+{
+  "name": "usage-bars-previews",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "capture": "node capture.mjs"
+  },
+  "dependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

@@ -157,7 +157,8 @@ hooks/register.tsx               the mod
 hooks/demo.ts                    sample data for /usage-bars demo
 types/index.d.ts                 plugin state types
 tests/                           render and command tests
-previews/                        screenshots, each named after its layout command
+previews/                        screenshots, each named after the command it shows
+previews/capture/                takes the screenshots in a real VS Code
 ```
 
 To try local changes, load the folder directly:
@@ -166,6 +167,23 @@ To try local changes, load the folder directly:
 claude --plugin-dir .
 claude plugin validate .
 claude plugin test .
+```
+
+### Retaking the previews
+
+[previews/capture/capture.mjs](previews/capture/capture.mjs) starts VS Code with a throwaway profile, opens Claude Code with this folder's mod and a dummy API key (no sign-in, no requests), sets up each shot in [shots.mjs](previews/capture/shots.mjs) with `/usage-bars` commands on demo data and screenshots the panel into `previews/`. It uses the look Claude Code declares as its default (`--look new` or `--look old` to see the other). It needs Node and VS Code:
+
+```sh
+cd previews/capture && npm ci && node capture.mjs
+```
+
+To keep it off your desktop, [vm.ps1](previews/capture/vm.ps1) runs it on a Hyper-V VM: it restores a checkpoint, unpacks Node and VS Code if the checkpoint lacks them, runs the capture as a scheduled task on the desktop of a signed-in account (a disconnected session works and stays off the VM's screen), copies the images back and turns the VM off:
+
+```powershell
+$cred = Get-Credential   # an account signed in at the checkpoint
+.\previews\capture\vm.ps1 -Credential $cred -Checkpoint 'Signed in' -SaveAs 'usage-bars previews'   # first run, saves the installs
+.\previews\capture\vm.ps1 -Credential $cred -Checkpoint 'usage-bars previews'                       # later runs
+.\previews\capture\vm.ps1 -Credential $cred -Checkpoint 'usage-bars previews' -Only 'cache fill.png'
 ```
 
 The first interactive `--plugin-dir` session writes type definitions for your Claude Code version into `.claude-plugin/types/` (gitignored). [tsconfig.json](tsconfig.json) extends it, so editor type-checking works after that first run.
