@@ -474,6 +474,10 @@ const colorFor = (percent: number) => (percent >= 90 ? 'error' : percent >= 70 ?
 const MIN_BAR_WIDTH = 6
 // Box heights are in line heights on these surfaces: about 6px against an 18px line.
 const BAR_HEIGHT = 0.34
+// A segment's height, a line, centred on the track and cut to it: the extension's new look rounds every Box with a
+// background by 4px, which made each segment a pill. Taller than the track by more than that at either edge, the
+// rounded corners fall outside what the track shows.
+const SEGMENT_HEIGHT = 1
 // Text's visual center sits below its line box's center. The row centers each item's margin box, so a top margin
 // moves the bar down by half of it: about 1px.
 const BAR_NUDGE = 0.11
@@ -1319,7 +1323,7 @@ export const register: Register = on => {
 
     // `borderStyle="round"` is the only way to round a Box's corners on graphical surfaces. The border is transparent
     // and the outer Box only clips: the webview sizes Boxes content-box, so a visible border would add 2px outside
-    // BAR_HEIGHT. Segments sit side by side inside it, the same height, none drawn over another.
+    // BAR_HEIGHT. Segments sit side by side inside it, none drawn over another, on one line so that they centre on it.
     const track = (children: RenderChildren) => (
       <Box
         width={0}
@@ -1328,6 +1332,8 @@ export const register: Register = on => {
         minWidth={MIN_BAR_WIDTH}
         height={BAR_HEIGHT}
         marginTop={BAR_NUDGE}
+        flexWrap="nowrap"
+        alignItems="center"
         borderStyle="round"
         borderColor={CLEAR}
         overflow="hidden"
@@ -1359,10 +1365,10 @@ export const register: Register = on => {
       const fill = Math.round(urgency) >= HIGH_AT ? palette.fillHigh : palette.fill
       const faint = `${fill}${FAINT_ALPHA}`
       return track([
-        from > 0 ? <Box key="before" width={`${from}%`} height="100%" backgroundColor={faint} /> : null,
-        to > from ? <Box key="fill" width={`${to - from}%`} height="100%" backgroundColor={fill} /> : null,
-        filled > to ? <Box key="after" width={`${filled - to}%`} height="100%" backgroundColor={faint} /> : null,
-        <Box key="rest" flexGrow={1} height="100%" backgroundColor={palette.track} />,
+        from > 0 ? <Box key="before" width={`${from}%`} height={SEGMENT_HEIGHT} backgroundColor={faint} /> : null,
+        to > from ? <Box key="fill" width={`${to - from}%`} height={SEGMENT_HEIGHT} backgroundColor={fill} /> : null,
+        filled > to ? <Box key="after" width={`${filled - to}%`} height={SEGMENT_HEIGHT} backgroundColor={faint} /> : null,
+        <Box key="rest" flexGrow={1} height={SEGMENT_HEIGHT} backgroundColor={palette.track} />,
       ])
     }
 
@@ -1418,7 +1424,7 @@ export const register: Register = on => {
               key={`seg-${i}`}
               width={0}
               flexGrow={Math.min(10000, Math.round((segment.tokens / ctx.max) * 1000))}
-              height="100%"
+              height={SEGMENT_HEIGHT}
               backgroundColor={categoryColor(segment, i)}
             />
           )),
