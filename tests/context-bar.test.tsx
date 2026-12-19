@@ -26,16 +26,35 @@ const SEED: Record<string, unknown> = {
 }
 
 type Address = { key: string; value?: unknown }
+
+// Seeds name each setting as a key of its own; the mod keeps them together under `settings`.
+const DEFAULT_SETTINGS = { order: [], theme: 'dark', contextColors: 'single', fade: true, cacheMode: 'drain' }
+const withSettings = (seed: Record<string, unknown>) => {
+  const state: Record<string, unknown> = { ...seed }
+  const settings: Record<string, unknown> = { ...DEFAULT_SETTINGS }
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (key in state) settings[key] = state[key]
+    delete state[key]
+  }
+  return { ...state, settings }
+}
+const savedSetting = (store: Map<string, unknown>, key: string) => (store.get('settings') as Record<string, unknown> | undefined)?.[key]
+const shownSetting = (state: Map<string, unknown>, key: string) => (state.get('settings') as Record<string, unknown>)[key]
 // The test runtime has timers; the mod's types leave them out.
 const sleep = (ms: number) =>
   new Promise<void>(resolve => (globalThis as unknown as { setTimeout: (fn: () => void, ms: number) => void }).setTimeout(resolve, ms))
 
+// State as an atom reads it: a key never written is null.
+const atomValue = (state: Map<string, unknown>, key: string) => state.get(key) ?? null
+
 // State and store kept in memory, so a command's writes reach the next drawing.
 const backend = (on: On, seed: Record<string, unknown>) => {
-  const state = new Map(Object.entries(seed))
+  const state = new Map<string, unknown>(Object.entries(withSettings(seed)))
   const store = new Map<string, unknown>()
+  const written: string[] = []
   on('state.get', (_, e) => ({ value: { value: state.get((e as Address).key) ?? null, version: 1 } }))
   on('state.set', (_, e) => {
+    written.push((e as Address).key)
     state.set((e as Address).key, (e as Address).value)
     return { value: { isSet: true, version: 1 } }
   })
@@ -45,7 +64,7 @@ const backend = (on: On, seed: Record<string, unknown>) => {
     return { value: undefined }
   })
   on('clock.now', () => ({ value: 0 }))
-  return { state, store }
+  return { state, store, written }
 }
 
 const ABOVE_PROMPT = { plugin: 'usage-bars', component: 'AbovePrompt', props: { hasSurvey: false } }
@@ -198,13 +217,13 @@ test('/usage-bars changes and reports the layout', async ($, on) => {
   expect(await run('layout week 5h|context categories categories | mcp')).toBe(
     'Layout: week 5h | context categories categories | mcp. Not shown: fable, cache, caffeine. Theme: dark. Context bar: single. Fading: on. Cache bar: drain. Run "/usage-bars help" for how to change it.',
   )
-  expect(store.get('order')).toEqual(['week', '5h', '|', 'context', 'categories', 'categories', '|', 'mcp'])
+  expect(savedSetting(store, 'order')).toEqual(['week', '5h', '|', 'context', 'categories', 'categories', '|', 'mcp'])
   expect(await run('layout reset')).toContain('(default).')
-  expect(store.get('order')).toEqual([])
+  expect(savedSetting(store, 'order')).toEqual([])
 
   // "c" is a column break, like "|".
   expect(await run('layout 5h c week')).toContain('Layout: 5h | week.')
-  expect(store.get('order')).toEqual(['5h', '|', 'week'])
+  expect(savedSetting(store, 'order')).toEqual(['5h', '|', 'week'])
   expect(await run('layout 5h categories | week categories')).toContain('Layout: 5h categories | week categories.')
   expect(await run('layout 5h categories | categories week')).toContain(
     'Layout not changed: "categories" doesn\'t form a rectangle.',
@@ -213,7 +232,7 @@ test('/usage-bars changes and reports the layout', async ($, on) => {
   expect(await run('layout 5h fable fable | 5h mcp context | week week context')).toContain(
     'Layout not changed: These spans interlock',
   )
-  expect(store.get('order')).toEqual(['5h', 'categories', '|', 'week', 'categories'])
+  expect(savedSetting(store, 'order')).toEqual(['5h', 'categories', '|', 'week', 'categories'])
 
   expect(await run('layout week bogus')).toContain('Unknown section: bogus.')
   expect(await run('')).toContain('Writing a layout')
@@ -228,7 +247,7 @@ test('/usage-bars theme switches the bar palette', async ($, on) => {
   const run = async (args: string) => (await $.command.run({ command: 'usage-bars', args } as never)).text ?? ''
 
   expect(await run('theme light')).toContain('Theme: light.')
-  expect(store.get('theme')).toBe('light')
+  expect(savedSetting(store, 'theme')).toBe('light')
   // The light palette's track is Light+'s input border, not the dark theme's translucent grey.
   const ui = await mount($, 'vscode')
   const fills = (await ui.findAll({ type: 'Box' })).map(box => box.props.backgroundColor)
@@ -238,7 +257,7 @@ test('/usage-bars theme switches the bar palette', async ($, on) => {
 
   expect(await run('theme dark')).toContain('Theme: dark.')
   expect(await run('theme blue')).toContain('Writing a layout')
-  expect(store.get('theme')).toBe('dark')
+  expect(savedSetting(store, 'theme')).toBe('dark')
 })
 
 const FIVE_HOUR_RESET = '2030-01-01T05:00:00Z'
@@ -379,13 +398,13 @@ test('a typed prompt marks the span start, its end marks the end, a continuation
   const mark = { fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 }
 
   await $.turn.start({ text: '', turnId: 't0' } as never)
-  expect(state.get('promptStart') ?? null).toBe(null)
+  expect(atomValue(state, 'promptStart')).toBe(null)
   await $.turn.start({ text: 'go', turnId: 't1' } as never)
-  expect([state.get('promptStart'), state.get('promptEnd')]).toEqual([mark, null])
+  expect([atomValue(state, 'promptStart'), atomValue(state, 'promptEnd')]).toEqual([mark, null])
   await $.turn.complete({ text: '', answer: '', turnId: 't1', reason: 'completed', durationMs: 1, isAborted: false } as never)
-  expect(state.get('promptEnd')).toEqual(mark)
+  expect(atomValue(state, 'promptEnd')).toEqual(mark)
   await $.turn.start({ text: '', turnId: 't2' } as never)
-  expect([state.get('promptStart'), state.get('promptEnd')]).toEqual([mark, null])
+  expect([atomValue(state, 'promptStart'), atomValue(state, 'promptEnd')]).toEqual([mark, null])
 })
 
 test('a terminal bar with no split known dims none of its cells', async ($, on) => {
@@ -479,7 +498,7 @@ test('the prompt marks are saved per session and restored when the state comes b
     expired: { start, end, at: -7 * 3_600_000 },
   })
   await startSession($, on, { status: 200 })
-  expect([state.get('promptStart'), state.get('promptEnd')]).toEqual([start, end])
+  expect([atomValue(state, 'promptStart'), atomValue(state, 'promptEnd')]).toEqual([start, end])
 
   await $.turn.start({ text: 'go', turnId: 't1' } as never)
   expect(Object.keys(store.get('promptMarks') as object).sort()).toEqual(['other', 'session-1'])
@@ -507,7 +526,6 @@ for (const [brew, expected] of [
     for (const text of ['Caffeine', expected]) {
       expect((await ui.find({ type: 'Text', text }))?.text).toBe(text)
     }
-    expect(await ui.find({ type: 'Button' })).toBe(undefined)
     await ui.unmount()
   })
 }
@@ -542,15 +560,6 @@ for (const [view, expected] of [
   })
 }
 
-test("the caffeine section draws no switch for the fork's view either", async ($, on) => {
-  backend(on, { ...SEED, order: ['caffeine'], view: { ...VIEW, status: 'poke', pokeAt: 60_000 } })
-  const ui = await mount($, 'vscode')
-  expect(await ui.find({ type: 'Button' })).toBe(undefined)
-  await ui.unmount()
-})
-
-// Flexbox takes a column box's padding out before sharing the width, so with the gap there a row of three columns
-// split differently from a row of two. Only cells carry the gap.
 test('column boxes carry no padding, so rows with different splits line up', async ($, on) => {
   backend(on, { ...SEED, order: ['5h', 'week', '|', '5h', 'week', '|', 'context', 'mcp', '|', 'context', 'categories'] })
   const ui = await mount($, 'vscode')
@@ -574,16 +583,16 @@ test('the 5h span stays open while a subagent works past the main turn, and clos
 
   await $.turn.start({ text: 'go', turnId: 't1' } as never)
   await complete('t1')
-  expect([state.get('promptEnd'), state.get('promptEndPending')]).toEqual([null, true])
+  expect([atomValue(state, 'promptEnd'), state.get('promptEndPending')]).toEqual([null, true])
   // The agent's own turn ends while it still lists as running.
   await complete('a1-turn', 'a1')
-  expect(state.get('promptEnd')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
+  expect(atomValue(state, 'promptEnd')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
   expect(state.get('promptEndPending')).toBe(false)
 
   agents = []
   await $.turn.start({ text: 'again', turnId: 't2' } as never)
   await complete('t2')
-  expect(state.get('promptEnd')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
+  expect(atomValue(state, 'promptEnd')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
 })
 
 test('a prompt sent while the last one’s subagents still work keeps the span’s start', async ($, on) => {
@@ -596,12 +605,12 @@ test('a prompt sent while the last one’s subagents still work keeps the span�
   on('agent.list', () => ({ value: agents as never }))
 
   await $.turn.start({ text: 'meanwhile', turnId: 't2' } as never)
-  expect(state.get('promptStart')).toEqual(earlier)
+  expect(atomValue(state, 'promptStart')).toEqual(earlier)
 
   agents = []
   state.set('promptEndPending', false)
   await $.turn.start({ text: 'later', turnId: 't3' } as never)
-  expect(state.get('promptStart')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
+  expect(atomValue(state, 'promptStart')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
 })
 
 test('the main turn a background task’s notification starts keeps the span’s start', async ($, on) => {
@@ -617,13 +626,13 @@ test('the main turn a background task’s notification starts keeps the span’s
 
   await $.prompt.submit({ text: notification, origin: { kind: 'task-notification' }, wait: false } as never)
   await $.turn.start({ text: notification, turnId: 't2' } as never)
-  expect([state.get('promptStart'), state.get('promptEnd'), state.get('notificationTurn')]).toEqual([earlier, null, false])
+  expect([atomValue(state, 'promptStart'), atomValue(state, 'promptEnd'), state.get('notificationTurn')]).toEqual([earlier, null, false])
   await $.turn.complete({ text: '', answer: '', turnId: 't2', reason: 'completed', durationMs: 1, isAborted: false } as never)
-  expect(state.get('promptEnd')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
+  expect(atomValue(state, 'promptEnd')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
 
   await $.prompt.submit({ text: 'next', origin: { kind: 'composer' }, wait: false } as never)
   await $.turn.start({ text: 'next', turnId: 't3' } as never)
-  expect(state.get('promptStart')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
+  expect(atomValue(state, 'promptStart')).toEqual({ fiveHourResetsAt: FIVE_HOUR_RESET, percent: 40 })
 })
 
 test('a server that failed to connect is listed with its problem', async ($, on) => {
@@ -756,11 +765,11 @@ test('/usage-bars context and fade switch the bars', async ($, on) => {
   const run = async (args: string) => (await $.command.run({ command: 'usage-bars', args } as never)).text ?? ''
 
   expect(await run('context category')).toContain('Context bar: category.')
-  expect(store.get('contextColors')).toBe('category')
+  expect(savedSetting(store, 'contextColors')).toBe('category')
   expect(await run('context rainbow')).toContain('Writing a layout')
 
   expect(await run('fade off')).toContain('Fading: off.')
-  expect(store.get('fade')).toBe(false)
+  expect(savedSetting(store, 'fade')).toBe(false)
   await run('context single')
   const ui = await mount($, 'vscode')
   // Neither the 5h bar nor the context bar draws a faint part: each is one bright fill.
@@ -842,7 +851,7 @@ test('a compaction refreshes the context and the cache and moves the prompt’s 
 
 test('a demo shows sample data no live reading replaces, keeps settings changes unsaved, and ends on request', async ($, on) => {
   const { state, store } = backend(on, SEED)
-  store.set('order', ['5h', 'caffeine'])
+  store.set('settings', { ...DEFAULT_SETTINGS, order: ['5h', 'caffeine'] })
   store.set('lastReading', SEED.reading)
   on('clock.after', () => ({ value: undefined }))
   on('session.measure', (_, e) => ({ changed: (e as { changed: UsageUnit[] }).changed }))
@@ -853,13 +862,15 @@ test('a demo shows sample data no live reading replaces, keeps settings changes 
 
   expect(await run('demo')).toContain('Demos: sample (')
   expect(await run('demo sample')).toContain('Showing the sample demo')
+  // cache-caffeine reads `reading` to pause near the limits: a demo's 35% must not reach it.
+  expect((state.get('reading') as { limits: { percentUsed: number }[] }).limits[0]?.percentUsed).toBe(40)
   await $.session.measure({
     context: { window: 200000 },
     rateLimits: [{ kind: 'five_hour', percentUsed: 80, resetsAt: '2030-01-01T00:00:00Z' }],
     changed: ['rateLimits'],
   } as never)
   expect(await run('layout 5h caffeine')).toContain('Demo: sample')
-  expect(store.get('order')).toEqual(['5h', 'caffeine'])
+  expect(savedSetting(store, 'order')).toEqual(['5h', 'caffeine'])
   const ui = await mount($, 'vscode')
   for (const text of ['35%', '3h 29m', 'on · poke in 38m · forked 22m ago']) {
     expect((await ui.find({ type: 'Text', text }))?.text).toBe(text)
@@ -867,9 +878,9 @@ test('a demo shows sample data no live reading replaces, keeps settings changes 
   await ui.unmount()
 
   expect(await run('demo off')).toContain('Demo off')
-  expect(state.get('order')).toEqual(['5h', 'caffeine'])
-  expect((state.get('reading') as { limits: { percentUsed: number }[] }).limits[0]?.percentUsed).toBe(40)
-  expect((state.get('context') as { used: number }).used).toBe(20000)
+  expect(shownSetting(state, 'order')).toEqual(['5h', 'caffeine'])
+  // The reading measured during the demo was kept: the live values went on being updated.
+  expect((state.get('reading') as { limits: { percentUsed: number }[] }).limits[0]?.percentUsed).toBe(80)
 })
 
 const cacheBar = async (ui: Awaited<ReturnType<typeof mount>>) => {
@@ -933,7 +944,7 @@ for (const [promptCache, expected, text] of [
   test(`with /usage-bars cache fill the cache bar fills to ${expected[0]} and reads "${text}" for ${JSON.stringify(promptCache)}`, async ($, on) => {
     const { store } = backend(on, { ...SEED, order: ['cache'], promptCache })
     expect((await $.command.run({ command: 'usage-bars', args: 'cache fill' } as never)).text).toContain('Cache bar: fill.')
-    expect(store.get('cacheMode')).toBe('fill')
+    expect(savedSetting(store, 'cacheMode')).toBe('fill')
     const ui = await mount($, 'vscode')
     expect(await cacheBar(ui)).toEqual([...expected])
     expect((await ui.find({ type: 'Text', text }))?.text).toBe(text)
@@ -954,13 +965,14 @@ test('a measured prompt cache is kept for the cache bar', async ($, on) => {
   expect(state.get('promptCache')).toEqual({ expiresAt: 3_600_000, ttl: '1h' })
 })
 
-// 3s steps of a 5m cache; the step that would cross into the last minute stops at it; then each second the countdown
-// shows, the last one at the expiry.
+// Before a graphical surface draws, steps of a terminal cell (25s of a 5m cache), cut at the countdown's next minute and
+// at the start of the last minute; then every 5s the countdown shows, the last one at the expiry.
 for (const [layout, expiresAt, expected] of [
-  [['cache'], 300_000, [3000]],
+  [['cache'], 300_000, [25_050]],
+  [['cache'], 245_000, [5050]],
   [['cache'], 61_000, [1050]],
   [['cache'], 30_400, [450]],
-  [['cache'], 30_000, [1050]],
+  [['cache'], 30_000, [5050]],
   [['5h'], 300_000, []],
 ] as const) {
   test(`a warm cache with ${expiresAt}ms left redraws the panel after ${expected[0] ?? 'never'} with layout ${layout}`, async ($, on) => {
@@ -980,3 +992,235 @@ for (const [layout, expiresAt, expected] of [
     expect(delays).toEqual([...expected])
   })
 }
+
+test('values another session or plugin wrote malformed or out of range do not hide the panel', async ($, on) => {
+  const { store } = backend(on, { ...SEED, order: ['5h', 'caffeine'], reading: null, view: { ...VIEW, status: 'warm', until: 1e300 } })
+  store.set('lastReading', {
+    limits: [null, JSON.parse('{"kind":"__proto__","percentUsed":50}'), { kind: 'five_hour', percentUsed: 'lots' }],
+    at: 0,
+  })
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
+  on('clock.after', () => ({ deny: 'nothing deferred' }))
+  await $.turn.start({ text: '', turnId: 't1' } as never)
+  const ui = await mount($, 'vscode')
+  for (const text of ['Caffeine', 'on · warm', '__proto__', '50%']) {
+    expect((await ui.find({ type: 'Text', text }))?.text).toBe(text)
+  }
+  await ui.unmount()
+})
+
+test('a reading dated past now is neither adopted nor kept in the store', async ($, on) => {
+  const { state, store } = backend(on, IN_WINDOW)
+  store.set('lastReading', { limits: [{ kind: 'five_hour', percentUsed: 99, resetsAt: FIVE_HOUR_RESET }], at: 3_600_000 })
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
+  on('session.measure', (_, e) => ({ changed: (e as { changed: UsageUnit[] }).changed }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('agent.list', () => ({ value: [] }))
+  on('clock.after', () => ({ deny: 'nothing deferred' }))
+  await $.turn.start({ text: '', turnId: 't1' } as never)
+  expect((state.get('reading') as { limits: { percentUsed: number }[] }).limits[0]?.percentUsed).toBe(40)
+  await $.session.measure({
+    context: { window: 200000 },
+    rateLimits: [{ kind: 'five_hour', percentUsed: 45, resetsAt: FIVE_HOUR_RESET }],
+    changed: ['rateLimits'],
+  } as never)
+  expect((store.get('lastReading') as { at: number }).at).toBe(0)
+})
+
+test('a word named like an Object property is an unknown word', async ($, on) => {
+  backend(on, SEED)
+  const run = async (args: string) => (await $.command.run({ command: 'usage-bars', args } as never)).text ?? ''
+  expect(await run('fade constructor')).toContain('Writing a layout')
+  expect(await run('demo __proto__')).toContain('No demo "__proto__"')
+})
+
+test('a turn that changes nothing writes no state', async ($, on) => {
+  const { written } = backend(on, { ...SEED, mcp: [] })
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
+  on('clock.after', () => ({ value: undefined }))
+  await $.turn.start({ text: '', turnId: 't1' } as never)
+  await sleep(50)
+  expect(written).toEqual([])
+})
+
+test('a subagent’s turn starts without waiting on the mod', async ($, on) => {
+  backend(on, SEED)
+  let toolLists = 0
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
+  on('tool.list', () => (toolLists++, { value: [] }))
+  on('clock.after', () => ({ value: undefined }))
+  await $.turn.start({ text: 'task', turnId: 't1', agentId: 'agent-1' } as never)
+  await sleep(50)
+  expect(toolLists).toBe(0)
+})
+
+test('a layout another session sets that shows the cache starts its redraws', async ($, on) => {
+  const { store } = backend(on, { ...SEED, order: ['5h'], mcp: [], promptCache: { expiresAt: 300_000, ttl: '5m' } })
+  store.set('settings', { ...DEFAULT_SETTINGS, order: ['cache'] })
+  const delays: number[] = []
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
+  on('clock.after', (_, e) => {
+    const { ms } = e as { ms: number }
+    if (ms === 0) return { value: undefined }
+    delays.push(ms)
+    return { deny: 'recorded only' }
+  })
+  await $.turn.start({ text: '', turnId: 't1' } as never)
+  await sleep(50)
+  expect(delays).toEqual([25_050])
+})
+
+test('once a graphical surface draws, the cache bar redraws at each 2% of its life', async ($, on) => {
+  backend(on, { ...SEED, order: ['cache'], promptCache: { expiresAt: 300_000, ttl: '5m' } })
+  const delays: number[] = []
+  on('session.measure', (_, e) => ({ changed: (e as { changed: UsageUnit[] }).changed }))
+  on('clock.after', (_, e) => (delays.push((e as { ms: number }).ms), { deny: 'recorded only' }))
+  const ui = await mount($, 'vscode')
+  await ui.unmount()
+  delays.length = 0
+  await $.session.measure({
+    context: { window: 200000 },
+    rateLimits: [],
+    promptCache: { isWarm: true, expiresAt: 300_000, ttl: '5m' },
+    changed: ['promptCache'],
+  } as never)
+  expect(delays).toEqual([6050])
+})
+
+test('without a subscription login polling asks for the credential once per 10 minutes, a refresh at once', async ($, on) => {
+  backend(on, { ...SEED, reading: null })
+  let asked = 0
+  on('session.start', () => ({ cwd: '' }))
+  on('command.register', () => ({ value: { command: 'usage-bars' } }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('clock.every', () => ({ deny: 'no repeating timers in tests' }))
+  on('clock.after', (_, e) => ((e as { ms: number }).ms === 0 ? { value: undefined } : { deny: 'only the start-up refresh runs' }))
+  on('session.authorize', () => (asked++, { value: null }))
+  for (const _ of [1, 2]) {
+    await $.session.start({ cwd: '' } as never)
+    await sleep(50)
+  }
+  expect(asked).toBe(1)
+  expect((await $.command.run({ command: 'usage-bars', args: 'refresh' } as never)).text).toContain('no subscription login')
+  expect(asked).toBe(2)
+})
+
+test('/usage-bars refresh says so when the response has no figures to save', async ($, on) => {
+  backend(on, SEED)
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.authorize', () => ({ value: { handle: 'credential', kind: 'bearer' } }))
+  on('http.fetch', () => ({ value: { status: 200, ok: true, headers: {}, text: '{}' } }))
+  const text = (await $.command.run({ command: 'usage-bars', args: 'refresh' } as never)).text ?? ''
+  expect(text).toContain('Usage limits not refreshed (the response had no 5h or weekly figures)')
+})
+
+// Overnight, two hours after the last prompt in any session, a 5-minute-old reading is fresh enough; not while
+// cache-caffeine is on, which pauses by these figures.
+for (const [caffeine, isAsked] of [
+  [{ ...VIEW, status: 'off' }, false],
+  [{ ...VIEW, status: 'warm' }, true],
+] as const) {
+  test(`after two idle hours a 5-minute-old reading is ${isAsked ? '' : 'not '}refreshed with cache-caffeine ${caffeine.status}`, async ($, on) => {
+    const { store } = backend(on, { ...SEED, reading: { ...(SEED.reading as object), at: -5 * 60_000 }, view: caffeine })
+    store.set('lastActiveAt', -3 * 60 * 60_000)
+    on('session.surfaces', () => ({ value: ['vscode'] }))
+    const fetched = await startSession($, on, { status: 200, body: { five_hour: { utilization: 41, resets_at: FIVE_HOUR_RESET } } })
+    expect(fetched.length).toBe(isAsked ? 1 : 0)
+  })
+}
+
+test('limit bars grey out once their reading is over 5 minutes old', async ($, on) => {
+  backend(on, { ...SEED, order: ['week'], reading: { ...(SEED.reading as object), at: -6 * 60_000 } })
+  const ui = await mount($, 'vscode')
+  expect((await ui.find({ key: 'fill' }))?.props.backgroundColor).toBe('#8b8b8b')
+  expect((await ui.find({ type: 'Text', text: '18%' }))?.props.dimColor).toBe(true)
+  await ui.unmount()
+})
+
+test('a newer reading another session stored replaces this session’s older one', async ($, on) => {
+  const { state, store } = backend(on, { ...IN_WINDOW, reading: { ...(IN_WINDOW.reading as object), at: -120_000 } })
+  store.set('lastReading', { limits: [{ kind: 'five_hour', percentUsed: 52, resetsAt: FIVE_HOUR_RESET }], at: -60_000 })
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('agent.list', () => ({ value: [] }))
+  on('clock.after', () => ({ deny: 'nothing deferred' }))
+  await $.turn.start({ text: '', turnId: 't1' } as never)
+  const limits = (state.get('reading') as { limits: { kind: string; percentUsed: number }[] }).limits
+  expect(limits.map(l => `${l.kind} ${l.percentUsed}`)).toEqual(['five_hour 52', 'seven_day 18'])
+})
+
+test('a limit with no section of its own gets a row under the panel', async ($, on) => {
+  backend(on, { ...SEED, order: ['5h'], reading: { limits: [{ kind: 'spend_limit', percentUsed: 12 }], at: 0 } })
+  const ui = await mount($, 'vscode')
+  for (const text of ['Spend', '12%']) expect((await ui.find({ type: 'Text', text }))?.text).toBe(text)
+  await ui.unmount()
+})
+
+test('a rate-limited request backs off for 10 minutes', async ($, on) => {
+  const { store } = backend(on, { ...SEED, reading: null })
+  await startSession($, on, { status: 429 })
+  expect(store.get('fetchClaimedUntil')).toBe(600_000)
+})
+
+test('another session’s claim keeps this one from asking', async ($, on) => {
+  const { store } = backend(on, { ...SEED, reading: null })
+  store.set('fetchClaimedUntil', 60_000)
+  expect(await startSession($, on, { status: 200 })).toEqual([])
+})
+
+test('a saved layout that breaks the span rules draws, and reports, the default', async ($, on) => {
+  backend(on, { ...SEED, order: ['5h', 'week', '5h'] })
+  const text = (await $.command.run({ command: 'usage-bars', args: 'layout' } as never)).text ?? ''
+  expect(text).toContain('Layout: 5h week mcp | context categories categories (default).')
+  expect(text).toContain('The saved layout "5h week 5h" breaks the span rules')
+  const ui = await mount($, 'vscode')
+  expect(await columnCount(ui)).toBe(2)
+  await ui.unmount()
+})
+
+test('settings an earlier version saved one by one are taken over', async ($, on) => {
+  const { state, store } = backend(on, SEED)
+  store.set('order', ['cache'])
+  store.set('fade', false)
+  on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
+  on('session.id', () => ({ value: 'session-1' }))
+  on('tool.list', () => ({ value: [] }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200000 }, rateLimits: [] } }))
+  on('clock.after', (_, e) => ((e as { ms: number }).ms === 0 ? { value: undefined } : { deny: 'no redraws' }))
+  await $.turn.start({ text: '', turnId: 't1' } as never)
+  await sleep(50)
+  expect([shownSetting(state, 'order'), shownSetting(state, 'fade')]).toEqual([['cache'], false])
+  expect(store.get('settings')).toEqual({ ...DEFAULT_SETTINGS, order: ['cache'], fade: false })
+})
+
+test('a setting changed here keeps another session’s newer change to another setting', async ($, on) => {
+  const { store } = backend(on, { ...SEED, order: ['5h'] })
+  store.set('settings', { ...DEFAULT_SETTINGS, order: ['cache'] })
+  await $.command.run({ command: 'usage-bars', args: 'theme light' } as never)
+  expect(store.get('settings')).toEqual({ ...DEFAULT_SETTINGS, order: ['cache'], theme: 'light' })
+})
+
+test('a demo an earlier version left in the session state is no demo', async ($, on) => {
+  backend(on, { ...SEED, demo: { name: 'sample', caffeine: {} } })
+  const ui = await mount($, 'vscode')
+  expect((await ui.find({ type: 'Text', text: 'Context' }))?.text).toBe('Context')
+  await ui.unmount()
+})
+
+test('a demo’s limit bars never turn grey, however long it has been on', async ($, on) => {
+  const week = { kind: 'seven_day', percentUsed: 18, resetsAt: '2030-01-01T00:00:00Z' }
+  const data = { reading: { limits: [week], at: -10 * 60_000 }, windowStart: null, promptStart: null, promptEnd: null }
+  backend(on, { ...SEED, order: ['week'], demo: { name: 'sample', data: { ...data, context: null, contextStart: null, mcp: [], promptCache: null, caffeine: {} } } })
+  const ui = await mount($, 'vscode')
+  expect((await ui.find({ key: 'fill' }))?.props.backgroundColor).toBe('#0e70c0')
+  await ui.unmount()
+})

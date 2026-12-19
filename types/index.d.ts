@@ -38,8 +38,21 @@ export type ContextReading = { segments: ContextSegment[]; used: number; max: nu
  */
 export type CacheReading = { expiresAt?: number; ttl: '5m' | '1h' }
 
-/** The sample `/usage-bars demo` shows: its name, and the cache-caffeine `view` it stands in for that plugin's. */
-export type DemoState = { name: string; caffeine: Record<string, unknown> }
+/** What a demo shows in place of the session's own values; `caffeine` stands in for the cache-caffeine plugin's `view`. */
+export type DemoData = {
+  reading: Reading
+  windowStart: WindowStart
+  promptStart: PromptMark
+  promptEnd: PromptMark
+  context: ContextReading
+  contextStart: number
+  mcp: McpServer[]
+  promptCache: CacheReading
+  caffeine: Record<string, unknown>
+}
+
+/** The sample `/usage-bars demo` shows. */
+export type DemoState = { name: string; data: DemoData }
 
 /** What `/usage-bars layout` places. */
 export type Section = '5h' | 'week' | 'fable' | 'cache' | 'context' | 'categories' | 'mcp' | 'caffeine'
@@ -65,6 +78,9 @@ export type ContextColors = 'single' | 'category' | 'dialog'
  */
 export type CacheMode = 'drain' | 'fill'
 
+/** What `/usage-bars` sets. An empty `order` is the default layout. */
+export type Settings = { order: OrderToken[]; theme: Theme; contextColors: ContextColors; fade: boolean; cacheMode: CacheMode }
+
 /**
  * One limit as a remote app draws it. `span` is the stretch drawn bright, in percent of the limit; the fill outside it
  * is faint. `resetsIn` is the countdown as of the render. `isMissing`: the layout places it, but no reading has it yet.
@@ -83,13 +99,14 @@ export type RemoteLimit = {
  * The panel's state for VSCRC, sent as JSON when it renders AbovePrompt with `props.vscrc` set. `sections` lists the
  * layout's sections in order, each once. Context segments keep their order: `dialog` colours them by position.
  * `context.span`, in percent of the window, is the stretch the `single` bar draws bright; absent, all of it is bright.
- * With fading off no bar carries a span.
+ * With fading off no bar carries a span. `isStale`: the limits' reading is over 5 minutes old, and the panel greys them.
  */
 export type RemoteView = {
   vscrc: 'usage-bars'
   v: number
   sections: Section[]
   limits: RemoteLimit[]
+  isStale?: true
   contextColors: ContextColors
   context: {
     percent: number
@@ -134,17 +151,8 @@ declare module 'claude-code' {
       contextStart: number | null
       /** Null until the session reports its prompt cache. */
       promptCache: CacheReading | null
-      /** The layout as typed; empty is the default layout. */
-      order: OrderToken[]
-      /** The palette for graphical surfaces; `dark` until set. */
-      theme: Theme
-      /** `single` until set. */
-      contextColors: ContextColors
-      /** Whether bars draw the fill outside their span faint; on until set. */
-      fade: boolean
-      /** `drain` until set. */
-      cacheMode: CacheMode
-      /** While set, the bars show sample data, no live reading replaces it and settings changes aren't saved. */
+      settings: Settings
+      /** While set, the panel shows its sample in place of the live values, which go on being kept; settings changes aren't saved. */
       demo: DemoState | null
     }
   }

@@ -13,6 +13,7 @@ import type {
   CacheMode,
   CacheReading,
   ContextColors,
+  DemoData,
   ContextReading,
   ContextSegment,
   Limit,
@@ -24,6 +25,7 @@ import type {
   RemoteLimit,
   RemoteView,
   Section,
+  Settings,
   Theme,
   WindowStart,
 } from '../types'
@@ -40,39 +42,38 @@ const mcpListed = atom({ plugin: 'usage-bars', key: 'mcpListed' } as const, [])
 const context = atom({ plugin: 'usage-bars', key: 'context' } as const, null)
 const contextStart = atom({ plugin: 'usage-bars', key: 'contextStart' } as const, null)
 const promptCache = atom({ plugin: 'usage-bars', key: 'promptCache' } as const, null)
-const order = atom({ plugin: 'usage-bars', key: 'order' } as const, [])
-const theme = atom({ plugin: 'usage-bars', key: 'theme' } as const, 'dark')
-const contextColors = atom({ plugin: 'usage-bars', key: 'contextColors' } as const, 'single')
-const fade = atom({ plugin: 'usage-bars', key: 'fade' } as const, true)
-const cacheMode = atom({ plugin: 'usage-bars', key: 'cacheMode' } as const, 'drain')
+const DEFAULT_SETTINGS: Settings = { order: [], theme: 'dark', contextColors: 'single', fade: true, cacheMode: 'drain' }
+const settings = atom({ plugin: 'usage-bars', key: 'settings' } as const, DEFAULT_SETTINGS)
 const demo = atom({ plugin: 'usage-bars', key: 'demo' } as const, null)
 
+// Writes only when the value would change: every write redraws the atom's readers, the panel among them. The state
+// library wants each atom named where it's read and updated, so callers pass the value read and the update; `next`
+// goes to update itself, which applies it again to a value another write changed meanwhile. Resolves whether it wrote.
+const changeWith = async <T,>(
+  current: T,
+  next: (current: T) => T,
+  apply: (next: (current: T) => T) => Promise<unknown>,
+) => {
+  if (next(current) === current) return false
+  await apply(next)
+  return true
+}
+const whenChanged = <T,>(
+  current: T,
+  value: T,
+  apply: (next: (current: T) => T) => Promise<unknown>,
+  isSame: (a: T, b: T) => boolean = Object.is,
+) => changeWith(current, c => (isSame(c, value) ? c : value), apply)
+const sameJson = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
+
 // The settings live in the shared store so they survive restarts and reach every open session within SYNC_MS.
-const ORDER_KEY = 'order'
-const THEME_KEY = 'theme'
-const CONTEXT_COLORS_KEY = 'contextColors'
-const FADE_KEY = 'fade'
-const CACHE_MODE_KEY = 'cacheMode'
+const SETTINGS_KEY = 'settings'
 const THEMES: Theme[] = ['dark', 'light']
 const CONTEXT_COLORS: ContextColors[] = ['single', 'category', 'dialog']
 const CACHE_MODES: CacheMode[] = ['drain', 'fill']
 const isTheme = (value: unknown): value is Theme => THEMES.includes(value as Theme)
 const isContextColors = (value: unknown): value is ContextColors => CONTEXT_COLORS.includes(value as ContextColors)
 const isCacheMode = (value: unknown): value is CacheMode => CACHE_MODES.includes(value as CacheMode)
-// State from a version without the setting, or never set, reads as the default.
-const readTheme = async ($: EngineInterface): Promise<Theme> => {
-  const value = await read($, theme)
-  return isTheme(value) ? value : 'dark'
-}
-const readContextColors = async ($: EngineInterface): Promise<ContextColors> => {
-  const value = await read($, contextColors)
-  return isContextColors(value) ? value : 'single'
-}
-const readFade = async ($: EngineInterface) => (await read($, fade)) !== false
-const readCacheMode = async ($: EngineInterface): Promise<CacheMode> => {
-  const value = await read($, cacheMode)
-  return isCacheMode(value) ? value : 'drain'
-}
 const SECTIONS: Section[] = ['5h', 'week', 'fable', 'cache', 'context', 'categories', 'mcp', 'caffeine']
 // What an empty `order` draws.
 const DEFAULT_LAYOUT: OrderToken[] = ['5h', 'week', 'mcp', '|', 'context', 'categories', 'categories']
@@ -82,26 +83,63 @@ const isSection = (value: unknown): value is Section => SECTIONS.includes(value 
 const isOrderToken = (value: unknown): value is OrderToken => value === '|' || isSection(value)
 const sameList = <T,>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((s, i) => s === b[i])
 
-const isDemo = async ($: EngineInterface) => (await read($, demo)) !== null
-// A demo is for trying things out: settings changed during it apply until it ends.
-const saveSetting = async ($: EngineInterface, key: string, value: unknown) => {
-  if (!(await isDemo($))) await $.store.set(key, value)
+// A value from the store or from an older version, each setting checked and an unknown one read as its default.
+const toSettings = (value: unknown): Settings => {
+  const saved = (typeof value === 'object' && value !== null ? value : {}) as Partial<Record<keyof Settings, unknown>>
+  return {
+    order: Array.isArray(saved.order) ? saved.order.filter(isOrderToken) : DEFAULT_SETTINGS.order,
+    theme: isTheme(saved.theme) ? saved.theme : DEFAULT_SETTINGS.theme,
+    contextColors: isContextColors(saved.contextColors) ? saved.contextColors : DEFAULT_SETTINGS.contextColors,
+    fade: typeof saved.fade === 'boolean' ? saved.fade : DEFAULT_SETTINGS.fade,
+    cacheMode: isCacheMode(saved.cacheMode) ? saved.cacheMode : DEFAULT_SETTINGS.cacheMode,
+  }
+}
+const sameSettings = (a: Settings, b: Settings) =>
+  sameList(a.order, b.order) &&
+  a.theme === b.theme &&
+  a.contextColors === b.contextColors &&
+  a.fade === b.fade &&
+  a.cacheMode === b.cacheMode
+const readSettings = async ($: EngineInterface) => toSettings(await read($, settings))
+
+// A demo an older version left in the session's state, without `data`, is no demo.
+const demoOf = async ($: EngineInterface) => {
+  const shown = await read($, demo)
+  return shown && typeof shown.data === 'object' && shown.data !== null ? shown : null
+}
+const isDemo = async ($: EngineInterface) => (await demoOf($)) !== null
+
+// What a command changes is written onto the settings in the store, not onto this session's copy, which may be up to
+// SYNC_MS older: another session's newer change to another setting stands. A demo is for trying things out: settings
+// changed during it apply until it ends, and the store's don't replace them.
+const saveSettings = async ($: EngineInterface, change: Partial<Settings>) => {
+  const isTrial = await isDemo($)
+  const base = isTrial ? await readSettings($) : toSettings((await $.store.get(SETTINGS_KEY)) ?? (await readSettings($)))
+  const next = { ...base, ...change }
+  if (!isTrial) await $.store.set(SETTINGS_KEY, next)
+  await changeWith(
+    await read($, settings),
+    current => (sameSettings(toSettings(current), next) ? current : next),
+    apply => update($, settings, apply),
+  )
+  await armCacheRedraw($)
+  return next
 }
 
+// Versions before 0.20 kept each setting under a key of its own; their values are taken over once.
 const loadSettings = async ($: EngineInterface) => {
-  const savedOrder = await $.store.get(ORDER_KEY)
-  if (Array.isArray(savedOrder)) {
-    const next = savedOrder.filter(isOrderToken)
-    await update($, order, current => (sameList(current, next) ? current : next))
+  if (await isDemo($)) return
+  let saved = await $.store.get(SETTINGS_KEY)
+  if (saved === undefined) {
+    const keys = Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]
+    saved = Object.fromEntries(await Promise.all(keys.map(async key => [key, await $.store.get(key)])))
+    await $.store.set(SETTINGS_KEY, toSettings(saved))
   }
-  const savedTheme = await $.store.get(THEME_KEY)
-  if (isTheme(savedTheme)) await update($, theme, current => (current === savedTheme ? current : savedTheme))
-  const savedColors = await $.store.get(CONTEXT_COLORS_KEY)
-  if (isContextColors(savedColors)) await update($, contextColors, current => (current === savedColors ? current : savedColors))
-  const savedFade = await $.store.get(FADE_KEY)
-  if (typeof savedFade === 'boolean') await update($, fade, current => (current === savedFade ? current : savedFade))
-  const savedCacheMode = await $.store.get(CACHE_MODE_KEY)
-  if (isCacheMode(savedCacheMode)) await update($, cacheMode, current => (current === savedCacheMode ? current : savedCacheMode))
+  const next = toSettings(saved)
+  const before = await readSettings($)
+  if (sameSettings(before, next)) return
+  await update($, settings, () => next)
+  if (!sameList(before.order, next.order)) await armCacheRedraw($)
 }
 
 const HELP = `/usage-bars                     this help (also /usage-bars help)
@@ -165,73 +203,46 @@ Examples
     Context
     categories`
 
-type Settings = {
-  order: readonly OrderToken[]
-  theme: Theme
-  contextColors: ContextColors
-  fade: boolean
-  cacheMode: CacheMode
-}
-const readSettings = async ($: EngineInterface): Promise<Settings> => ({
-  order: await read($, order),
-  theme: await readTheme($),
-  contextColors: await readContextColors($),
-  fade: await readFade($),
-  cacheMode: await readCacheMode($),
-})
-
-const describeSettings = (settings: Settings, demoName?: string) => {
-  const effective = settings.order.length > 0 ? settings.order : DEFAULT_LAYOUT
+const describeSettings = (current: Settings, demoName?: string) => {
+  const effective = layoutOf(current.order)
+  const isSetAside = current.order.length > 0 && effective === DEFAULT_LAYOUT
   const notInLayout = SECTIONS.filter(s => !effective.includes(s))
   return [
-    `Layout: ${effective.join(' ')}${settings.order.length > 0 ? '' : ' (default)'}.`,
+    `Layout: ${effective.join(' ')}${current.order.length > 0 && !isSetAside ? '' : ' (default)'}.`,
+    ...(isSetAside ? [`The saved layout "${current.order.join(' ')}" breaks the span rules, so the default is drawn.`] : []),
     ...(notInLayout.length > 0 ? [`Not shown: ${notInLayout.join(', ')}.`] : []),
-    `Theme: ${settings.theme}.`,
-    `Context bar: ${settings.contextColors}.`,
-    `Fading: ${settings.fade ? 'on' : 'off'}.`,
-    `Cache bar: ${settings.cacheMode}.`,
+    `Theme: ${current.theme}.`,
+    `Context bar: ${current.contextColors}.`,
+    `Fading: ${current.fade ? 'on' : 'off'}.`,
+    `Cache bar: ${current.cacheMode}.`,
     ...(demoName ? [`Demo: ${demoName} (settings aren't saved until "/usage-bars demo off").`] : []),
     'Run "/usage-bars help" for how to change it.',
   ].join(' ')
 }
 
-const ON_OFF: Record<string, boolean> = { on: true, off: false }
+// `/usage-bars <verb> <word>` for the settings that take one word.
+const choiceOf = (verb: string | undefined, word: string): Partial<Settings> | undefined => {
+  if (verb === 'theme' && isTheme(word)) return { theme: word }
+  if (verb === 'context' && isContextColors(word)) return { contextColors: word }
+  if (verb === 'fade' && (word === 'on' || word === 'off')) return { fade: word === 'on' }
+  if (verb === 'cache' && isCacheMode(word)) return { cacheMode: word }
+  return undefined
+}
 
 const runCommand = async ($: EngineInterface, args: string) => {
   const [verb, ...rest] = args.replace(/\|/g, ' | ').trim().toLowerCase().split(/\s+/).filter(Boolean)
-  const settings = await readSettings($)
-  const demoName = (await read($, demo))?.name
-  const describe = (next: Settings) => describeSettings(next, demoName)
+  const current = await readSettings($)
+  const demoName = (await demoOf($))?.name
+  const apply = async (change: Partial<Settings>) => describeSettings(await saveSettings($, change), demoName)
   const [word] = rest
 
   if (verb === undefined) return HELP
   if (verb === 'demo' && rest.length <= 1) return runDemo($, word)
-  if (verb === 'refresh' && rest.length === 0) {
-    return demoName ? 'The demo is on: run "/usage-bars demo off" first.' : refreshAll($)
-  }
-  if (verb === 'theme' && rest.length === 1 && isTheme(word)) {
-    await update($, theme, () => word)
-    await saveSetting($, THEME_KEY, word)
-    return describe({ ...settings, theme: word })
-  }
-  if (verb === 'context' && rest.length === 1 && isContextColors(word)) {
-    await update($, contextColors, () => word)
-    await saveSetting($, CONTEXT_COLORS_KEY, word)
-    return describe({ ...settings, contextColors: word })
-  }
-  const isOn = word === undefined ? undefined : ON_OFF[word]
-  if (verb === 'fade' && rest.length === 1 && isOn !== undefined) {
-    await update($, fade, () => isOn)
-    await saveSetting($, FADE_KEY, isOn)
-    return describe({ ...settings, fade: isOn })
-  }
-  if (verb === 'cache' && rest.length === 1 && isCacheMode(word)) {
-    await update($, cacheMode, () => word)
-    await saveSetting($, CACHE_MODE_KEY, word)
-    return describe({ ...settings, cacheMode: word })
-  }
+  if (verb === 'refresh' && rest.length === 0) return refreshAll($)
+  const choice = rest.length === 1 && word !== undefined ? choiceOf(verb, word) : undefined
+  if (choice) return apply(choice)
   if (verb !== 'layout') return HELP
-  if (rest.length === 0) return describe(settings)
+  if (rest.length === 0) return describeSettings(current, demoName)
 
   let next: OrderToken[]
   if (rest.length === 1 && rest[0] === 'reset') {
@@ -246,63 +257,68 @@ const runCommand = async ($: EngineInterface, args: string) => {
     if (problem) return `Layout not changed: ${problem}`
   }
 
-  await update($, order, () => next)
-  await saveSetting($, ORDER_KEY, next)
-  await armCacheRedraw($)
-  return describe({ ...settings, order: next })
+  return apply({ order: next })
 }
 
 const DEMO_NAMES = Object.keys(DEMOS)
 const runDemo = async ($: EngineInterface, name: string | undefined) => {
   if (name === 'off') {
     if (!(await isDemo($))) return 'No demo is on.'
-    await leaveDemo($)
+    await update($, demo, () => null)
+    await loadSettings($)
+    await armCacheRedraw($)
     return "Demo off: back to this session's data and your saved settings."
   }
-  const chosen = name === undefined ? undefined : DEMOS[name]
+  const chosen = name !== undefined && Object.hasOwn(DEMOS, name) ? DEMOS[name] : undefined
   if (!name || !chosen) {
     const list = DEMO_NAMES.map(demoName => `${demoName} (${DEMOS[demoName]?.description})`).join('; ')
     return `${name ? `No demo "${name}". ` : ''}Demos: ${list}. Run "/usage-bars demo <name>" to show one and "/usage-bars demo off" to go back.`
   }
   const data = demoData(chosen, await $.clock.now())
-  await update($, demo, () => ({ name, caffeine: data.caffeine }))
-  await update($, reading, () => data.reading)
-  await update($, windowStart, () => data.windowStart)
-  await update($, promptStart, () => data.promptStart)
-  await update($, promptEnd, () => data.promptEnd)
-  await update($, context, () => data.context)
-  await update($, contextStart, () => data.contextStart)
-  await update($, mcp, () => data.mcp)
-  await update($, promptCache, () => data.promptCache)
+  await update($, demo, () => ({ name, data }))
   await armCacheRedraw($)
   return `Showing the ${name} demo: ${chosen.description}. Settings changed now aren't saved; "/usage-bars demo off" goes back.`
 }
 
-// Everything a demo replaced is read again, and the settings drop what was changed during it.
-const leaveDemo = async ($: EngineInterface) => {
-  await update($, demo, () => null)
-  await update($, order, () => [])
-  await update($, theme, () => 'dark')
-  await update($, contextColors, () => 'single')
-  await update($, fade, () => true)
-  await update($, cacheMode, () => 'drain')
-  await update($, reading, () => null)
-  await update($, windowStart, () => null)
-  await update($, promptStart, () => null)
-  await update($, promptEnd, () => null)
-  await update($, context, () => null)
-  await update($, contextStart, () => null)
-  await update($, mcp, () => [])
-  await syncFromStore($)
-  await restorePromptMarks($)
-  await refreshMcp($)
-  await refreshLive($)
-  $.clock.after(0, () => refreshIfStale($))
-  $.clock.after(0, () => refreshMcp($, { probe: true }))
+// What the panel draws: the live values, or a demo's sample in their place. The hooks keep the live ones up to date
+// either way, and other plugins (cache-caffeine reads `reading`) only ever see those.
+type View = {
+  reading: Reading | null
+  windowStart: WindowStart | null
+  promptStart: PromptMark | null
+  promptEnd: PromptMark | null
+  context: ContextReading | null
+  contextStart: number | null
+  mcp: McpServer[]
+  promptCache: CacheReading | null
+  caffeine?: DemoData['caffeine']
+  isSample?: true
+}
+const readView = async ($: EngineInterface): Promise<View> => {
+  const shown = await demoOf($)
+  if (shown) return { ...shown.data, isSample: true }
+  const [r, ws, ps, pe, ctx, cs, servers, cache] = await Promise.all([
+    read($, reading),
+    read($, windowStart),
+    read($, promptStart),
+    read($, promptEnd),
+    read($, context),
+    read($, contextStart),
+    read($, mcp),
+    read($, promptCache),
+  ])
+  return {
+    reading: r,
+    windowStart: ws,
+    promptStart: ps,
+    promptEnd: pe,
+    context: ctx,
+    contextStart: cs,
+    mcp: servers,
+    promptCache: cache,
+  }
 }
 
-// 'summary' estimates locally from the last response; 'full' would send a token-count request per tool and memory
-// file on every turn, as /context does.
 const isSameSegment = (a: ContextSegment, b: ContextSegment | undefined) =>
   b !== undefined && a.id === b.id && a.name === b.name && a.tokens === b.tokens && a.color === b.color && a.kind === b.kind
 const isSameContext = (a: ContextReading, b: ContextReading | null) =>
@@ -313,6 +329,8 @@ const isSameContext = (a: ContextReading, b: ContextReading | null) =>
   a.segments.length === b.segments.length &&
   a.segments.every((s, i) => isSameSegment(s, b.segments[i]))
 
+// 'summary' estimates locally from the last response; 'full' would send a token-count request per tool and memory
+// file on every turn, as /context does.
 const refreshContext = async ($: EngineInterface) => saveContext($, (await $.session.usage({ breakdown: 'summary' })).context.breakdown)
 
 // The engine measures the session after each main turn. Between those the turn's requests move the cache's expiry and
@@ -324,7 +342,7 @@ const refreshLive = async ($: EngineInterface) => {
 }
 
 const saveContext = async ($: EngineInterface, window: SessionContextBreakdown | undefined) => {
-  if (!window || (await isDemo($))) return
+  if (!window) return
   const segments: ContextSegment[] = []
   for (const { id, name, tokens, color, kind } of window.categories) {
     if (kind !== 'deferred' && tokens > 0) segments.push({ ...(id ? { id } : {}), name, tokens, color, kind })
@@ -335,7 +353,11 @@ const saveContext = async ($: EngineInterface, window: SessionContextBreakdown |
     max: window.rawMaxTokens,
     percent: window.percentage,
   }
-  await update($, context, current => (isSameContext(fresh, current) ? current : fresh))
+  await changeWith(
+    await read($, context),
+    current => (isSameContext(fresh, current) ? current : fresh),
+    apply => update($, context, apply),
+  )
   // Within a prompt the context only grows; it shrinks when compacted (or cleared, or rewound), and what the prompt
   // adds from then on is counted from there.
   const start = await read($, contextStart)
@@ -366,12 +388,11 @@ const isMcpProblem = (reason: string): reason is McpProblem => reason === 'faile
 
 // A mod can't list the session's servers, so the `mcp.connect` hook notes each one the engine joins, and
 // `$.mcp.connect` reports how a noted one stands without dialing it again. Only servers without tools are asked: the
-// rest are connected. Asking may wait on a server still dialing, so it runs off the turn hooks, one at a time.
-let isProbing = false
-const probeMcp = async ($: EngineInterface, connected: ReadonlyMap<string, number>) => {
-  if (isProbing) return undefined
-  isProbing = true
-  try {
+// rest are connected. Asking may wait on a server still dialing, so it runs off the turn hooks, one at a time: a call
+// made while one runs gets that one's answer.
+let probing: Promise<Map<string, McpProblem>> | undefined
+const probeMcp = ($: EngineInterface, connected: ReadonlyMap<string, number>) => {
+  probing ??= (async () => {
     const problems = new Map<string, McpProblem>()
     const unanswered = ((await read($, mcpListed)) ?? []).filter(server => {
       const name = toolSpelling(server)
@@ -384,9 +405,10 @@ const probeMcp = async ($: EngineInterface, connected: ReadonlyMap<string, numbe
       }),
     )
     return problems
-  } finally {
-    isProbing = false
-  }
+  })().finally(() => {
+    probing = undefined
+  })
+  return probing
 }
 
 const isSameServer = (a: McpServer, b: McpServer | undefined) =>
@@ -394,9 +416,8 @@ const isSameServer = (a: McpServer, b: McpServer | undefined) =>
 
 // A server with tools is connected; one seen earlier in the session that lost them is down; one that failed to join
 // shows once `probe` asks after it, and keeps its problem until asked again. `reset` forgets servers seen earlier, so
-// one removed from the session drops out instead of reading "disconnected".
+// one removed from the session drops out instead of reading "disconnected". Resolves whether the list changed.
 const refreshMcp = async ($: EngineInterface, { reset = false, probe = false } = {}) => {
-  if (await isDemo($)) return
   const counts = new Map<string, number>()
   for (const tool of await $.tool.list()) {
     if (!tool.mcp) continue
@@ -404,18 +425,22 @@ const refreshMcp = async ($: EngineInterface, { reset = false, probe = false } =
     if (!MCP_HIDDEN.has(server)) counts.set(server, (counts.get(server) ?? 0) + 1)
   }
   const problems = probe ? await probeMcp($, counts) : undefined
-  await update($, mcp, previous => {
-    const problemOf = (name: string) => (problems ? problems.get(name) : previous.find(s => s.name === name)?.problem)
-    const seen = new Set([...(reset ? [] : previous.map(s => s.name)), ...counts.keys(), ...(problems?.keys() ?? [])])
-    const next: McpServer[] = [...seen]
-      .map(name => {
-        const problem = counts.has(name) ? undefined : problemOf(name)
-        return { name, tools: counts.get(name) ?? 0, isConnected: counts.has(name), ...(problem ? { problem } : {}) }
-      })
-      .sort((a, b) => displayName(a.name).localeCompare(displayName(b.name)))
-    const isSame = next.length === previous.length && next.every((s, i) => isSameServer(s, previous[i]))
-    return isSame ? previous : next
-  })
+  return changeWith(
+    await read($, mcp),
+    previous => {
+      const problemOf = (name: string) => (problems ? problems.get(name) : previous.find(s => s.name === name)?.problem)
+      const seen = new Set([...(reset ? [] : previous.map(s => s.name)), ...counts.keys(), ...(problems?.keys() ?? [])])
+      const next: McpServer[] = [...seen]
+        .map(name => {
+          const problem = counts.has(name) ? undefined : problemOf(name)
+          return { name, tools: counts.get(name) ?? 0, isConnected: counts.has(name), ...(problem ? { problem } : {}) }
+        })
+        .sort((a, b) => displayName(a.name).localeCompare(displayName(b.name)))
+      const isSame = next.length === previous.length && next.every((s, i) => isSameServer(s, previous[i]))
+      return isSame ? previous : next
+    },
+    apply => update($, mcp, apply),
+  )
 }
 
 const MCP_PROBLEM_TEXT: Record<McpProblem, string> = { failed: 'failed', auth: 'needs sign-in' }
@@ -433,6 +458,10 @@ const LABELS: Record<string, string> = { five_hour: '5h', seven_day: 'Week', [FA
 const ORDER = ['five_hour', 'seven_day', FABLE_KIND, 'spend_limit']
 // Limits without a section (a gateway's spend limit) are always shown.
 const SECTION_OF_KIND: Record<string, Section> = { five_hour: '5h', seven_day: 'week', [FABLE_KIND]: 'fable' }
+// Kinds come from readings, the shared store's included: one named like an Object property (`constructor`) is a kind
+// like any other.
+const labelOf = (kind: string) => (Object.hasOwn(LABELS, kind) ? (LABELS[kind] ?? kind) : kind)
+const sectionOf = (kind: string) => (Object.hasOwn(SECTION_OF_KIND, kind) ? SECTION_OF_KIND[kind] : undefined)
 
 const bar = (percent: number, span: Span | undefined, width: number) => {
   const barCells = (p: number) => Math.max(0, Math.min(width, Math.round((p / 100) * width)))
@@ -461,6 +490,7 @@ type Palette = {
   track: string
   fill: string
   fillHigh: string
+  stale: string
 }
 const PALETTES: Record<Theme, Palette> = {
   dark: {
@@ -479,6 +509,7 @@ const PALETTES: Record<Theme, Palette> = {
     track: '#7f7f7f66', // --vscode-widget-border fallback
     fill: '#0e70c0', // --vscode-progressBar-background
     fillHigh: '#d97757', // --app-claude-orange
+    stale: '#8b8b8b',
   },
   light: {
     chart: ['#d18616', '#1a85ff', '#388a34', '#bf8803', '#652d90', '#e51400', '#0598bc', '#616161'],
@@ -496,6 +527,7 @@ const PALETTES: Record<Theme, Palette> = {
     track: '#cecece', // Light+ --vscode-input-border
     fill: '#0e70c0',
     fillHigh: '#d97757',
+    stale: '#a6a6a6',
   },
 }
 const dialogFill = (palette: Palette, segment: ContextSegment, index: number) =>
@@ -587,34 +619,34 @@ const CAFFEINE_OFF: Caffeine = {
 const CAFFEINE_VIEW = { plugin: 'cache-caffeine', key: 'view' }
 const CAFFEINE_BREW = { plugin: 'cache-caffeine', key: 'brew' }
 const CAFFEINE_STATUSES: CaffeineStatus[] = ['off', 'waiting', 'warm', 'poke', 'paused', 'cold']
-const numberOr0 = (value: unknown) => (typeof value === 'number' ? value : 0)
+// A time another plugin wrote: one a Date can't hold (NaN, 1e300) reads as none, as an absent one does.
+const timeOr0 = (value: unknown) => (typeof value === 'number' && Math.abs(value) <= 8.64e15 ? value : 0)
 
 type Loose = Record<string, unknown> | null | undefined
-const readCaffeine = async ($: EngineInterface): Promise<Caffeine> => {
-  const view =
-    (await read($, demo))?.caffeine ??
-    ((await $.state.get(CAFFEINE_VIEW as never).catch(() => ({}))) as { value?: Loose }).value
+// `shown`: a demo's stand-in for the plugin's view.
+const readCaffeine = async ($: EngineInterface, shown?: Loose): Promise<Caffeine> => {
+  const view = shown ?? ((await $.state.get(CAFFEINE_VIEW as never).catch(() => ({}))) as { value?: Loose }).value
   if (view && CAFFEINE_STATUSES.includes(view.status as CaffeineStatus)) {
     return {
       status: view.status as CaffeineStatus,
-      until: numberOr0(view.until),
-      pokeAt: numberOr0(view.pokeAt),
+      until: timeOr0(view.until),
+      pokeAt: timeOr0(view.pokeAt),
       paused: typeof view.paused === 'string' ? view.paused : '',
-      wakeAt: numberOr0(view.wakeAt),
-      warmUntil: numberOr0(view.warmUntil),
-      pokedAt: numberOr0(view.pokedAt),
+      wakeAt: timeOr0(view.wakeAt),
+      warmUntil: timeOr0(view.warmUntil),
+      pokedAt: timeOr0(view.pokedAt),
       isForked: view.pokedBy === 'fork',
     }
   }
   const brew = ((await $.state.get(CAFFEINE_BREW as never).catch(() => ({}))) as { value?: Loose }).value
   return brew && typeof brew.isOn === 'boolean'
-    ? { ...CAFFEINE_OFF, status: brew.isOn ? 'on' : 'off', until: numberOr0(brew.until) }
+    ? { ...CAFFEINE_OFF, status: brew.isOn ? 'on' : 'off', until: timeOr0(brew.until) }
     : CAFFEINE_OFF
 }
 
 // The row's words: what it's doing, then how long it stays on and a booked wake.
 const caffeineText = (state: Caffeine, now: number) => {
-  const inSpan = (at: number) => untilReset(new Date(at).toISOString(), now)
+  const inSpan = (at: number) => untilTime(at, now)
   const head: Record<CaffeineStatus, string> = {
     off: 'off',
     on: 'on',
@@ -641,11 +673,12 @@ const agoText = (ms: number) => {
 const caffeineColor = (status: CaffeineStatus) =>
   status === 'off' ? undefined : status === 'paused' || status === 'cold' ? 'warning' : 'success'
 
-const untilReset = (resetsAt: string | undefined, now: number) => {
-  if (!resetsAt) return ''
-  // Reset snapped to its minute and the remainder rounded up, so the shown minutes tick over at each wall-clock
-  // minute start, when the minute redraw lands, whatever second the reset falls on.
-  const ms = Math.round(Date.parse(resetsAt) / 60_000) * 60_000 - now
+const untilReset = (resetsAt: string | undefined, now: number) => (resetsAt ? untilTime(Date.parse(resetsAt), now) : '')
+
+const untilTime = (at: number, now: number) => {
+  // Snapped to its minute and the remainder rounded up, so the shown minutes tick over at each wall-clock minute
+  // start, when the minute redraw lands, whatever second the time falls on.
+  const ms = Math.round(at / 60_000) * 60_000 - now
   if (!Number.isFinite(ms)) return ''
   if (ms <= 0) return 'now'
   const minutes = Math.ceil(ms / 60_000)
@@ -665,21 +698,45 @@ const toLimits = (rateLimits: SessionRateLimit[]): Limit[] =>
 // The Fable row is drawn before any reading has the Fable window.
 type LimitView = Limit & { isMissing?: true }
 
-const isReading = (value: unknown): value is Reading =>
-  typeof value === 'object' && value !== null && Array.isArray((value as Reading).limits) && typeof (value as Reading).at === 'number'
+const isLimit = (value: unknown): value is Limit => {
+  const limit = value as Limit
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof limit.kind === 'string' &&
+    Number.isFinite(limit.percentUsed) &&
+    (limit.resetsAt === undefined || typeof limit.resetsAt === 'string')
+  )
+}
+// Every session writes to the store and so did every earlier version: limits are checked one by one, and a reading
+// dated past now (a clock that ran ahead, a config copied from another machine) is none, as it would stop every
+// newer reading from replacing it.
+const FUTURE_SLACK_MS = 60_000
+const readingOf = (value: unknown, now: number): Reading | null => {
+  const saved = value as Reading
+  if (typeof value !== 'object' || value === null || !Array.isArray(saved.limits) || !Number.isFinite(saved.at)) return null
+  if (saved.at > now + FUTURE_SLACK_MS) return null
+  return { limits: saved.limits.filter(isLimit), at: saved.at }
+}
 
 // A session only measures its own requests, so an idle one keeps showing what it saw last while other sessions
 // spend the same plan. Every session saves its readings to the shared store; adopt a newer one from there.
 const SYNC_MS = 15_000
 const syncFromStore = async ($: EngineInterface) => {
-  if (await isDemo($)) return
   await loadSettings($)
   const savedStart = await $.store.get(WINDOW_START_KEY)
   if (isWindowStart(savedStart)) await adoptWindowStart($, savedStart)
-  const saved = await $.store.get(STORE_KEY)
-  if (!isReading(saved)) return
-  await update($, reading, current =>
-    !current ? saved : current.at >= saved.at ? current : { limits: mergeLimits(current.limits, saved.limits, saved.at), at: saved.at },
+  await adoptStoredReading($)
+}
+
+const adoptStoredReading = async ($: EngineInterface) => {
+  const saved = readingOf(await $.store.get(STORE_KEY), await $.clock.now())
+  if (!saved) return
+  await changeWith(
+    await read($, reading),
+    current =>
+      !current ? saved : current.at >= saved.at ? current : { limits: mergeLimits(current.limits, saved.limits, saved.at), at: saved.at },
+    apply => update($, reading, apply),
   )
 }
 
@@ -713,7 +770,10 @@ const withCaffeine = (cache: CacheReading | null, caffeine: Caffeine): CacheRead
     ? { ...cache, expiresAt: caffeine.warmUntil }
     : cache
 
-const countdownText = (ms: number) => (ms >= MINUTE_MS ? `${Math.ceil(ms / MINUTE_MS)}m` : `${Math.ceil(ms / 1000)}s`)
+// In its last minute the countdown steps by LAST_MINUTE_STEP_MS, as its redraws do.
+const LAST_MINUTE_STEP_MS = 5000
+const countdownText = (ms: number) =>
+  ms >= MINUTE_MS ? `${Math.ceil(ms / MINUTE_MS)}m` : `${(Math.ceil(ms / LAST_MINUTE_STEP_MS) * LAST_MINUTE_STEP_MS) / 1000}s`
 
 // `drain` fills the bar with the share of the cache's life ahead, `fill` with the share gone, full and `expired` once
 // it has run out. With nothing cached both are empty and cold.
@@ -727,35 +787,45 @@ const cacheView = (cache: CacheReading | null, mode: CacheMode, now: number) => 
   }
 }
 
-// The bar shrinks as the cache ages, so while it's warm and in the layout the panel is redrawn at each percent of its
-// life (3s of a 5m cache), and in its last minute at each second the countdown shows, the last one being its expiry.
-const CACHE_STEPS = 100
-const nextCacheRedraw = (ms: number, ttl: CacheReading['ttl']) =>
-  ms <= MINUTE_MS
-    ? (ms % 1000 || 1000) + PAST_BOUNDARY_MS
-    : Math.min(TTL_MS[ttl] / CACHE_STEPS, ms - MINUTE_MS + PAST_BOUNDARY_MS)
+// While the cache is warm and in the layout the panel is redrawn as often as the bar or its countdown visibly changes:
+// at each of `steps` parts of its life (a whole terminal cell, or 2% of a graphical bar), at each minute the countdown
+// shows, and every LAST_MINUTE_STEP_MS in its last minute, the last redraw being its expiry.
+const GRAPHIC_STEPS = 50
+const nextCacheRedraw = (ms: number, ttl: CacheReading['ttl'], steps: number) => {
+  if (ms <= MINUTE_MS) return (ms % LAST_MINUTE_STEP_MS || LAST_MINUTE_STEP_MS) + PAST_BOUNDARY_MS
+  const step = TTL_MS[ttl] / steps
+  return Math.min(ms % step || step, ms % MINUTE_MS || MINUTE_MS, ms - MINUTE_MS) + PAST_BOUNDARY_MS
+}
+// The finest of the surfaces drawn on so far decides the steps.
+let cacheSteps = CELLS
 let cacheRedraw: Timer | undefined
-// the expiry the redraws were last armed for, so a render that finds caffeine moved it arms them again
-let armedFor: number | undefined
+// what the redraws were last armed for, so a render that finds it changed (caffeine moved the expiry, the layout gained
+// the cache, a graphical surface drew) arms them again
+let armedFor: string | undefined
+const armKey = (cache: CacheReading | null, hasCache: boolean) => `${cache?.expiresAt}|${hasCache}|${cacheSteps}`
 const armCacheRedraw = async ($: EngineInterface) => {
+  const hasCache = layoutOf((await readSettings($)).order).includes('cache')
+  const shown = hasCache ? await readView($) : undefined
+  const cache = shown ? withCaffeine(shown.promptCache, await readCaffeine($, shown.caffeine)) : null
+  const now = await $.clock.now()
+  // Swapped in one synchronous step, so overlapping calls can't leave a timer of their own running.
   cacheRedraw?.cancel()
   cacheRedraw = undefined
-  const cache = withCaffeine(await read($, promptCache), await readCaffeine($))
-  armedFor = cache?.expiresAt
-  if (!cache || !layoutOf(await read($, order)).includes('cache')) return
-  const { ms } = cacheLeft(cache, await $.clock.now())
-  if (ms <= 0) return
-  cacheRedraw = $.clock.after(nextCacheRedraw(ms, cache.ttl), () => {
+  armedFor = armKey(cache, hasCache)
+  const ms = cache ? cacheLeft(cache, now).ms : 0
+  if (!cache || ms <= 0) return
+  cacheRedraw = $.clock.after(nextCacheRedraw(ms, cache.ttl, cacheSteps), () => {
     $.ui.invalidate('ui.render')
     return armCacheRedraw($)
   })
 }
 
 const savePromptCache = async ($: EngineInterface, cache: SessionPromptCache | undefined) => {
-  if (await isDemo($)) return
   const next = toCacheReading(cache)
-  await update($, promptCache, current =>
-    current?.ttl === next?.ttl && current?.expiresAt === next?.expiresAt ? current : next,
+  await changeWith(
+    await read($, promptCache),
+    current => (current?.ttl === next?.ttl && current?.expiresAt === next?.expiresAt ? current : next),
+    apply => update($, promptCache, apply),
   )
   await armCacheRedraw($)
 }
@@ -807,8 +877,8 @@ const isSameStart = (a: WindowStart | null, b: WindowStart | null) =>
     a.weekResetsAt === b.weekResetsAt &&
     a.weekPercent === b.weekPercent)
 
-const adoptWindowStart = ($: EngineInterface, value: WindowStart | null) =>
-  update($, windowStart, current => (isSameStart(current, value) ? current : value))
+const adoptWindowStart = async ($: EngineInterface, start: WindowStart | null) =>
+  whenChanged(await read($, windowStart), start, apply => update($, windowStart, apply), isSameStart)
 
 // A 5h window opens with the first request after the previous one closed, so the last weekly figure read before a new
 // window shows up is the week as it stood when that window began. Without one from the same week (first run, or the
@@ -860,13 +930,13 @@ const fiveHourMark = async ($: EngineInterface): Promise<PromptMark | null> => {
 
 // What the limit bars show: a window whose reset has passed since the reading is empty now, whatever it last read;
 // the week bar is bright from the current 5h window's start, the 5h bar over this session's last prompt.
-const limitsNow = async ($: EngineInterface, current: Reading | null, now: number, isFading: boolean) => {
-  const limits: Limit[] = (current?.limits ?? []).map(l => expire(l, now))
+const limitsNow = (shown: View, now: number, isFading: boolean) => {
+  const limits: Limit[] = (shown.reading?.limits ?? []).map(l => expire(l, now))
   if (!isFading) return { limits, spanOf: (_kind: string): Span | undefined => undefined }
-  const weekBefore = weekBeforeWindow(limits, await read($, windowStart), now)
+  const weekBefore = weekBeforeWindow(limits, shown.windowStart, now)
   const week = limits.find(l => l.kind === 'seven_day')
   const weekSpan = weekBefore !== undefined && week ? { from: weekBefore, to: week.percentUsed } : undefined
-  const fiveHourSpan = fiveHourPromptSpan(limits, await read($, promptStart), await read($, promptEnd))
+  const fiveHourSpan = fiveHourPromptSpan(limits, shown.promptStart, shown.promptEnd)
   const spanOf = (kind: string) => (kind === 'seven_day' ? weekSpan : kind === 'five_hour' ? fiveHourSpan : undefined)
   return { limits, spanOf }
 }
@@ -922,13 +992,15 @@ const savePromptMarks = async ($: EngineInterface) => {
     contextStart: await read($, contextStart),
     at: now,
   }
-  const kept = savedMarksOf(await $.store.get(PROMPT_MARKS_KEY)).filter(([, saved]) => now - saved.at < MARKS_KEPT_MS)
+  const kept = savedMarksOf(await $.store.get(PROMPT_MARKS_KEY)).filter(
+    ([, saved]) => now - saved.at < MARKS_KEPT_MS && saved.at <= now + FUTURE_SLACK_MS,
+  )
   await $.store.set(PROMPT_MARKS_KEY, { ...Object.fromEntries(kept), [await $.session.id()]: marks })
 }
 
 const setPromptMarks = async ($: EngineInterface, start: PromptMark | null, end: PromptMark | null) => {
-  await update($, promptStart, () => start)
-  await update($, promptEnd, () => end)
+  await whenChanged(await read($, promptStart), start, apply => update($, promptStart, apply), sameJson)
+  await whenChanged(await read($, promptEnd), end, apply => update($, promptEnd, apply), sameJson)
   await savePromptMarks($)
 }
 
@@ -938,6 +1010,24 @@ const isAgentWorking = async ($: EngineInterface, except?: string) =>
   (await $.agent.list().catch(() => [])).some(
     agent => agent.id !== except && (agent.status === 'pending' || agent.status === 'running' || agent.status === 'waiting'),
   )
+
+// A flag never written, or kept by an older version, can read as null: it stands for false.
+const setPromptEndPending = async ($: EngineInterface, value: boolean) => {
+  if (((await read($, promptEndPending)) === true) !== value) await update($, promptEndPending, () => value)
+}
+const setNotificationTurn = async ($: EngineInterface, value: boolean) => {
+  if (((await read($, notificationTurn)) === true) !== value) await update($, notificationTurn, () => value)
+}
+
+// A swapped-in conversation (/resume, /clear, /rewind, /branch) has marks of its own, or none yet.
+const swapPromptMarks = async ($: EngineInterface) => {
+  await whenChanged(await read($, promptStart), null, apply => update($, promptStart, apply))
+  await whenChanged(await read($, promptEnd), null, apply => update($, promptEnd, apply))
+  await whenChanged(await read($, contextStart), null, apply => update($, contextStart, apply))
+  await setPromptEndPending($, false)
+  await setNotificationTurn($, false)
+  await restorePromptMarks($)
+}
 
 const restorePromptMarks = async ($: EngineInterface) => {
   if (await read($, promptStart)) return
@@ -950,12 +1040,11 @@ const restorePromptMarks = async ($: EngineInterface) => {
 }
 
 const saveReading = async ($: EngineInterface, measured: Reading) => {
-  if (await isDemo($)) return
   const previous = (await read($, reading))?.limits ?? []
   const fresh: Reading = { limits: mergeLimits(previous, measured.limits, measured.at), at: measured.at }
   await update($, reading, () => fresh)
-  const saved = await $.store.get(STORE_KEY)
-  if (!isReading(saved) || saved.at <= fresh.at) await $.store.set(STORE_KEY, fresh)
+  const saved = readingOf(await $.store.get(STORE_KEY), await $.clock.now())
+  if (!saved || saved.at <= fresh.at) await $.store.set(STORE_KEY, fresh)
   await saveWindowStart($, previous, fresh.limits)
 }
 
@@ -969,6 +1058,14 @@ const USAGE_BETA = 'oauth-2025-04-20'
 // usage) have no bar.
 const FETCHED_KINDS = ['five_hour', 'seven_day']
 const STALE_MS = 2 * MINUTE_MS
+// Overnight, with no prompt in any session for IDLE_AFTER_MS, the endpoint is asked every IDLE_STALE_MS instead,
+// unless cache-caffeine is on (it pauses by these figures while you're away) or a phone is drawing the panel. Typing
+// alone can't end it: mods hear no keystrokes in VS Code.
+const IDLE_AFTER_MS = 2 * 60 * MINUTE_MS
+const IDLE_STALE_MS = 15 * MINUTE_MS
+const ACTIVE_KEY = 'lastActiveAt'
+// A reading older than this greys the limit bars, so a stale figure isn't taken for a fresh one.
+const SHOWN_STALE_MS = 5 * MINUTE_MS
 // After a failed request: a window opened moments ago may not have refreshed its credential yet.
 const RETRY_MS = 30_000
 const RATE_LIMITED_MS = 10 * MINUTE_MS
@@ -993,49 +1090,82 @@ const parseUsage = (text: string): Limit[] => {
   })
 }
 
-// Resolves the HTTP status, 0 when the request didn't complete.
-const fetchUsage = async ($: EngineInterface, auth: string): Promise<number> => {
+// Resolves the HTTP status, 0 when the request didn't complete, and whether the response had figures to save.
+const fetchUsage = async ($: EngineInterface, auth: string) => {
   try {
     const response = await $.http.fetch(USAGE_URL, { auth, headers: { 'anthropic-beta': USAGE_BETA } })
     const limits = response.ok ? parseUsage(response.text) : []
     if (limits.length > 0) await saveReading($, { limits, at: await $.clock.now() })
-    return response.status
+    return { status: response.status, isSaved: limits.length > 0 }
   } catch {
-    return 0
+    return { status: 0, isSaved: false }
   }
 }
 
-const refreshUsage = async ($: EngineInterface, now: number): Promise<number | undefined> => {
-  // Plan windows exist only behind a subscription login; an API key or another provider has none to ask about.
+// Plan windows exist only behind a subscription login; an API key or another provider has none to ask about, and is
+// asked again only after RATE_LIMITED_MS.
+let noSubscriptionUntil = 0
+const refreshUsage = async ($: EngineInterface, now: number) => {
+  if (now < noSubscriptionUntil) return undefined
   const credential = await $.session.authorize()
-  if (credential?.kind !== 'bearer') return undefined
+  if (credential?.kind !== 'bearer') {
+    noSubscriptionUntil = now + RATE_LIMITED_MS
+    return undefined
+  }
   await $.store.set(CLAIM_KEY, now + STALE_MS)
-  const status = await fetchUsage($, credential.handle)
-  if (status === 429) await $.store.set(CLAIM_KEY, now + RATE_LIMITED_MS)
-  else if (status < 200 || status >= 300) await $.store.set(CLAIM_KEY, now + RETRY_MS)
-  return status
+  const result = await fetchUsage($, credential.handle)
+  if (result.status === 429) await $.store.set(CLAIM_KEY, now + RATE_LIMITED_MS)
+  else if (result.status < 200 || result.status >= 300) await $.store.set(CLAIM_KEY, now + RETRY_MS)
+  return result
+}
+
+// A prompt, or a phone asking to draw, in any session; written at most once a minute.
+let activeNotedAt = -Infinity
+let remoteNotedAt = -Infinity
+const noteActivity = async ($: EngineInterface) => {
+  const now = await $.clock.now()
+  if (now - activeNotedAt < MINUTE_MS) return
+  activeNotedAt = now
+  await $.store.set(ACTIVE_KEY, now)
+}
+
+const staleAfter = async ($: EngineInterface, now: number) => {
+  const activeAt = await $.store.get(ACTIVE_KEY)
+  const isIdle = typeof activeAt === 'number' && now - activeAt > IDLE_AFTER_MS && activeAt <= now + FUTURE_SLACK_MS
+  if (!isIdle) return STALE_MS
+  if ((await readCaffeine($)).status !== 'off') return STALE_MS
+  if ((await $.session.surfaces()).includes('mobile')) return STALE_MS
+  return IDLE_STALE_MS
 }
 
 const refreshIfStale = async ($: EngineInterface) => {
-  if (await isDemo($)) return
   const now = await $.clock.now()
   const newest = await read($, reading)
-  if (newest && now - newest.at < STALE_MS) return
+  const age = newest && newest.at <= now + FUTURE_SLACK_MS ? now - newest.at : Infinity
+  if (age < STALE_MS || (age < IDLE_STALE_MS && (await staleAfter($, now)) === IDLE_STALE_MS)) return
   const claimedUntil = await $.store.get(CLAIM_KEY)
-  if (typeof claimedUntil === 'number' && now < claimedUntil) return
+  // A claim is never longer than RATE_LIMITED_MS; a longer one comes from a clock that ran ahead.
+  if (typeof claimedUntil === 'number' && now < claimedUntil && claimedUntil <= now + RATE_LIMITED_MS) return
   await refreshUsage($, now)
 }
 
 const refreshAll = async ($: EngineInterface) => {
+  noSubscriptionUntil = 0
   await refreshMcp($, { reset: true, probe: true })
   await refreshContext($)
-  const status = await refreshUsage($, await $.clock.now())
+  const result = await refreshUsage($, await $.clock.now())
   const usage =
-    status === undefined
+    result === undefined
       ? 'Usage limits: no subscription login to ask with.'
-      : status >= 200 && status < 300
+      : result.isSaved
         ? 'Usage limits refreshed.'
-        : `Usage limits not refreshed (${status === 0 ? 'request failed' : `HTTP ${status}`}); showing the last reading.`
+        : `Usage limits not refreshed (${
+            result.status === 0
+              ? 'request failed'
+              : result.status >= 200 && result.status < 300
+                ? 'the response had no 5h or weekly figures'
+                : `HTTP ${result.status}`
+          }); showing the last reading.`
   return `MCP servers and context refreshed. ${usage}`
 }
 
@@ -1149,20 +1279,21 @@ type RemoteViewInput = {
   cacheMode: CacheMode
   servers: readonly McpServer[]
   caffeine: Caffeine
+  isStale: boolean
   now: number
 }
 
 // The limits the panel draws: those the layout places, then windows without a section of their own (a spend limit).
 const remoteView = (input: RemoteViewInput): RemoteView => {
-  const { tokens, limits, spanOf, ctx, contextColors, contextSpan, cache, cacheMode, servers, caffeine, now } = input
+  const { tokens, limits, spanOf, ctx, contextColors, contextSpan, cache, cacheMode, servers, caffeine, isStale, now } = input
   const sections = [...new Set(tokens.filter(isSection))]
   const placedKinds = ORDER.filter(kind => {
-    const section = SECTION_OF_KIND[kind]
+    const section = sectionOf(kind)
     return section !== undefined && sections.includes(section)
   })
-  const extraKinds = limits.map(l => l.kind).filter(kind => SECTION_OF_KIND[kind] === undefined)
+  const extraKinds = limits.map(l => l.kind).filter(kind => sectionOf(kind) === undefined)
   const remoteLimits = [...placedKinds, ...extraKinds].map((kind): RemoteLimit => {
-    const label = LABELS[kind] ?? kind
+    const label = labelOf(kind)
     const limit = limits.find(l => l.kind === kind)
     if (!limit) return { kind, label, isMissing: true }
     const span = spanOf(kind)
@@ -1179,6 +1310,7 @@ const remoteView = (input: RemoteViewInput): RemoteView => {
     v: REMOTE_VIEW_VERSION,
     sections,
     limits: remoteLimits,
+    ...(isStale ? { isStale: true as const } : {}),
     contextColors,
     context: ctx
       ? {
@@ -1226,20 +1358,21 @@ export const register: Register = on => {
       await saveReading($, { limits: toLimits(rateLimits), at: 0 })
     }
     await savePromptCache($, cache)
-    // Context too: a compaction, /clear or a rewind changes it with no response to measure.
     $.clock.every(SYNC_MS, async () => {
       await syncFromStore($)
       await refreshIfStale($)
+      // The context changes with no response to measure on a compaction, /clear or rewind, which have hooks of their
+      // own, and when a server brings or takes away tools.
+      if (await refreshMcp($, { probe: true })) await refreshContext($)
+    })
+    // Not awaited here: the request would hold up the session's start, and so would listing the tools and asking after
+    // a server still dialing.
+    $.clock.after(0, () => refreshIfStale($))
+    $.clock.after(0, async () => {
       await refreshMcp($, { probe: true })
       await refreshContext($)
     })
-    // Not awaited here: the request would hold up the session's start, and so would asking after a server still dialing.
-    $.clock.after(0, () => refreshIfStale($))
-    $.clock.after(0, () => refreshMcp($, { probe: true }))
     redrawEachMinute($)
-
-    await refreshMcp($)
-    await refreshContext($)
     return result
   })
 
@@ -1266,7 +1399,10 @@ export const register: Register = on => {
 
   on('session.load', async ($, e, next) => {
     const result = await next(e)
-    if (!result.skip) $.clock.after(0, () => refreshLive($))
+    if (!result.skip) {
+      await swapPromptMarks($)
+      $.clock.after(0, () => refreshLive($))
+    }
     return result
   })
 
@@ -1300,72 +1436,84 @@ export const register: Register = on => {
     return result
   })
 
-  // Servers also connect and drop between turns (/mcp, /reload-plugins); the SYNC_MS timer catches those.
+  // A subagent's first request waits on this hook, and nothing here concerns a subagent. On the main loop only what the
+  // prompt's start mark needs runs ahead of the request: the newest reading, other sessions' included.
   on('turn.start', async ($, e, next) => {
-    await syncFromStore($)
-    if (e.agentId === undefined && !(await isDemo($))) {
-      // Typed prompts only move the start: a continuation is part of the prompt that started it, and runs again. So are
-      // a background task's notification, and a prompt sent while the last one's subagents still work: the span goes
-      // on from where that one began.
-      const current = await read($, promptStart)
-      const isNotification = (await read($, notificationTurn)) === true
-      const isLastStillWorking = current !== null && ((await read($, promptEndPending)) === true || (await isAgentWorking($)))
-      const isNewPrompt = e.text !== '' && !isNotification && !isLastStillWorking
-      const start = isNewPrompt ? await fiveHourMark($) : current
-      if (isNewPrompt) {
-        const used = (await read($, context))?.used ?? null
-        await update($, contextStart, () => used)
-      }
-      await update($, notificationTurn, () => false)
-      await update($, promptEndPending, () => false)
-      await setPromptMarks($, start, null)
-      // After `contextStart` is taken, so the prompt's own text counts as what it added.
-      $.clock.after(0, () => refreshLive($))
+    if (e.agentId !== undefined) return next(e)
+    await adoptStoredReading($)
+    // Typed prompts only move the start: a continuation is part of the prompt that started it, and runs again. So are a
+    // background task's notification, and a prompt sent while the last one's subagents still work: the span goes on
+    // from where that one began.
+    const current = await read($, promptStart)
+    const isNotification = (await read($, notificationTurn)) === true
+    const isLastStillWorking = current !== null && ((await read($, promptEndPending)) === true || (await isAgentWorking($)))
+    const isNewPrompt = e.text !== '' && !isNotification && !isLastStillWorking
+    const start = isNewPrompt ? await fiveHourMark($) : current
+    if (isNewPrompt) {
+      const used = (await read($, context))?.used ?? null
+      await whenChanged(await read($, contextStart), used, apply => update($, contextStart, apply))
     }
-    await refreshMcp($)
+    await setNotificationTurn($, false)
+    await setPromptEndPending($, false)
+    await setPromptMarks($, start, null)
+    // After `contextStart` is taken, so the prompt's own text counts as what it added. Servers also connect and drop
+    // between turns (/mcp, /reload-plugins).
+    $.clock.after(0, async () => {
+      if (isNewPrompt) await noteActivity($)
+      await syncFromStore($)
+      await refreshMcp($)
+      await refreshLive($)
+    })
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
     const result = await next(e)
-    if (await isDemo($)) return result
     // A subagent still at work when the main turn ends (a background one, or one sent to the background) is part of
     // the prompt, so the end waits for the last of them.
     const endPrompt = async () => {
-      await update($, promptEndPending, () => false)
+      await setPromptEndPending($, false)
       await setPromptMarks($, await read($, promptStart), await fiveHourMark($))
     }
     if (e.agentId === undefined) {
-      if (await isAgentWorking($)) await update($, promptEndPending, () => true)
+      if (await isAgentWorking($)) await setPromptEndPending($, true)
       else await endPrompt()
     } else if ((await read($, promptEndPending)) === true && !(await isAgentWorking($, e.agentId))) {
       await endPrompt()
     }
-    await refreshMcp($)
     return result
   })
 
   on('command.run', { command: 'usage-bars' }, async ($, e) => ({ text: await runCommand($, e.args) }))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
-    const current = await read($, reading)
-    const servers = await read($, mcp)
-    const ctx = await read($, context)
     const isRemote = isRemoteRender(e.props)
-    if (!isRemote && (e.props.hasSurvey || (!current && servers.length === 0 && !ctx))) {
+    const [shown, current, now] = await Promise.all([readView($), readSettings($), $.clock.now()])
+    const { mcp: servers, context: ctx } = shown
+    if (!isRemote && (e.props.hasSurvey || (!shown.reading && servers.length === 0 && !ctx))) {
       return next(e)
     }
-    const tokens = layoutOf(await read($, order))
-
-    const now = await $.clock.now()
-    const caffeine = await readCaffeine($)
-    const isFading = await readFade($)
-    const colorMode = await readContextColors($)
-    const cacheBarMode = await readCacheMode($)
-    const cache = withCaffeine(await read($, promptCache), caffeine)
-    if (cache?.expiresAt !== armedFor) void armCacheRedraw($)
-    const { limits, spanOf } = await limitsNow($, current, now, isFading)
-    const contextSpan = ctx && isFading && colorMode === 'single' ? contextPromptSpan(ctx, await read($, contextStart)) : undefined
+    // A phone drawing the panel counts as someone looking: it keeps the limits fresh. It draws at the redraw rate, so
+    // this runs at most once a minute.
+    if (isRemote && now - remoteNotedAt >= MINUTE_MS) {
+      remoteNotedAt = now
+      $.clock.after(0, async () => {
+        await noteActivity($)
+        await refreshIfStale($)
+      })
+    }
+    const tokens = layoutOf(current.order)
+    const isTerminal = e.surface === 'terminal'
+    if (!isTerminal) cacheSteps = GRAPHIC_STEPS
+    // Read only when shown: reading it makes its changes redraw the panel.
+    const caffeine = tokens.includes('cache') || tokens.includes('caffeine') ? await readCaffeine($, shown.caffeine) : CAFFEINE_OFF
+    const { fade: isFading, contextColors: colorMode, cacheMode: cacheBarMode } = current
+    const cache = withCaffeine(shown.promptCache, caffeine)
+    const hasCache = tokens.includes('cache')
+    if (armKey(hasCache ? cache : null, hasCache) !== armedFor) void armCacheRedraw($)
+    const { limits, spanOf } = limitsNow(shown, now, isFading)
+    const isStale = !shown.isSample && shown.reading !== null && now - shown.reading.at > SHOWN_STALE_MS
+    const contextSpan = ctx && isFading && colorMode === 'single' ? contextPromptSpan(ctx, shown.contextStart) : undefined
     const { Box, Text } = $.ui.resolve(e)
     if (isRemote) {
       const view = remoteView({
@@ -1379,13 +1527,13 @@ export const register: Register = on => {
         cacheMode: cacheBarMode,
         servers,
         caffeine,
+        isStale,
         now,
       })
       return <Text>{JSON.stringify(view)}</Text>
     }
 
-    const palette = PALETTES[await readTheme($)]
-    const isTerminal = e.surface === 'terminal'
+    const palette = PALETTES[current.theme]
 
     // Cells line labels, bars and figures up down each column. A minimum, not a fixed width: the panel's proportional
     // font makes text like "2h 13m" wider than its character count, and a fixed width wrapped it onto a second line.
@@ -1419,10 +1567,10 @@ export const register: Register = on => {
     // `span`: the stretch drawn bright (the current 5h window for the week, the last prompt for the 5h window and the
     // context); the fill before and after it is drawn faint. Without one the whole fill is bright.
     // `urgency` decides the colour, Claude orange from HIGH_AT: how much is used, or for the cache how much of its life
-    // is gone.
-    const spanBar = (percentUsed: number, span: Span | undefined, terminalCells: number, urgency = percentUsed) => {
+    // is gone. `isGrey`: the figure is stale.
+    const spanBar = (percentUsed: number, span: Span | undefined, terminalCells: number, urgency = percentUsed, isGrey = false) => {
       if (isTerminal) {
-        const color = colorFor(urgency)
+        const color = isGrey ? 'inactive' : colorFor(urgency)
         const cells = bar(percentUsed, span, terminalCells)
         return (
           <Text color={color}>
@@ -1436,7 +1584,7 @@ export const register: Register = on => {
       const filled = Math.max(0, Math.min(100, Math.round(percentUsed)))
       const from = span ? Math.max(0, Math.min(filled, Math.round(span.from))) : 0
       const to = span ? Math.max(from, Math.min(filled, Math.round(span.to))) : filled
-      const fill = Math.round(urgency) >= HIGH_AT ? palette.fillHigh : palette.fill
+      const fill = isGrey ? palette.stale : Math.round(urgency) >= HIGH_AT ? palette.fillHigh : palette.fill
       const faint = `${fill}${FAINT_ALPHA}`
       return track([
         from > 0 ? <Box key="before" width={`${from}%`} height={SEGMENT_HEIGHT} backgroundColor={faint} /> : null,
@@ -1447,7 +1595,7 @@ export const register: Register = on => {
     }
 
     const limitRow = (limit: LimitView, labelCells: number, span?: Span) => {
-      const label = cell(labelCells, LABELS[limit.kind] ?? limit.kind, true)
+      const label = cell(labelCells, labelOf(limit.kind), true)
       if (limit.isMissing) {
         return (
           <Box key={limit.kind} flexDirection="row" flexWrap="nowrap" gap={1} alignItems="center">
@@ -1463,8 +1611,8 @@ export const register: Register = on => {
       return (
         <Box key={limit.kind} flexDirection="row" flexWrap="nowrap" gap={1} alignItems="center">
           {label}
-          {spanBar(limit.percentUsed, span, CELLS)}
-          {cell(PERCENT_CELLS, percent)}
+          {spanBar(limit.percentUsed, span, CELLS, limit.percentUsed, isStale)}
+          {cell(PERCENT_CELLS, percent, isStale)}
           {cell(DETAIL_CELLS, untilReset(limit.resetsAt, now), true)}
         </Box>
       )
@@ -1602,7 +1750,7 @@ export const register: Register = on => {
     type Block = { label: string; draw: (labelCells: number, rows: number) => RenderChildren }
     const limitBlock = (kind: string): Block => {
       const limit: LimitView = limits.find(l => l.kind === kind) ?? { kind, percentUsed: 0, isMissing: true }
-      return { label: LABELS[kind] ?? kind, draw: labelCells => limitRow(limit, labelCells, spanOf(kind)) }
+      return { label: labelOf(kind), draw: labelCells => limitRow(limit, labelCells, spanOf(kind)) }
     }
     const blockOf = (section: Section): Block | null => {
       switch (section) {
@@ -1635,7 +1783,7 @@ export const register: Register = on => {
     // height of the area above the prompt, so a row appearing mid-turn pushed the frame's bottom edge out of view.
     const grid = toGrid(tokens).map(row => row.map(cell => (cell && blocks.has(cell) ? cell : null)))
     // Windows with no section of their own (a gateway's spend limit) get full-width rows under the grid.
-    const extraLimits = limits.filter(l => SECTION_OF_KIND[l.kind] === undefined)
+    const extraLimits = limits.filter(l => sectionOf(l.kind) === undefined)
     const width = grid[0]?.length ?? 0
     const hasContent = grid.some(row => row.some(cell => cell !== null)) || extraLimits.length > 0
     if (!hasContent) return next(e)

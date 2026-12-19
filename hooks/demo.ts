@@ -1,4 +1,4 @@
-import type { CacheReading, ContextReading, ContextSegment, McpServer, PromptMark, Reading, WindowStart } from '../types'
+import type { CacheReading, ContextSegment, DemoData, McpServer } from '../types'
 
 // Sample data for /usage-bars demo: a way to try layouts and colours without a busy session, and what the README's
 // previews are taken from. Times are offsets from when the demo starts, each half a minute short: countdowns round up,
@@ -82,18 +82,6 @@ export const DEMOS: Record<string, Demo> = {
       wakeAt: HOUR + 12 * MINUTE,
     },
   },
-}
-
-export type DemoData = {
-  reading: Reading
-  windowStart: WindowStart
-  promptStart: PromptMark
-  promptEnd: PromptMark
-  context: ContextReading
-  contextStart: number
-  mcp: McpServer[]
-  promptCache: CacheReading
-  caffeine: Record<string, unknown>
 }
 
 const at = (now: number, offset: number | undefined) => (offset === undefined ? 0 : now + offset + SLACK)
