@@ -781,18 +781,52 @@ const breakdown = (messages: number) => ({
   percentage: Math.round(((20000 + messages) / 200000) * 100),
 })
 
-test('a typed prompt marks where the context stood', async ($, on) => {
+const usageWith = (messages: number, promptCache?: { expiresAt: number; ttl: '5m' }) => ({
+  value: {
+    startedAt: 0,
+    context: { window: 200000, breakdown: breakdown(messages) as never },
+    rateLimits: [],
+    ...(promptCache ? { promptCache: { isWarm: true, ...promptCache } } : {}),
+  },
+})
+
+test('a typed prompt marks where the context stood, then reads it again with the prompt in it', async ($, on) => {
   const { state } = backend(on, IN_WINDOW)
   on('turn.start', (_, e) => ({ turnId: (e as { turnId: string }).turnId }))
   on('tool.list', () => ({ value: [] }))
   on('session.id', () => ({ value: 'session-1' }))
   on('agent.list', () => ({ value: [] }))
+  on('session.usage', () => usageWith(66000))
+  on('clock.after', () => ({ value: undefined }))
   await $.turn.start({ text: 'go', turnId: 't1' } as never)
+  await sleep(50)
   expect(state.get('contextStart')).toBe(84000)
+  expect((state.get('context') as { used: number }).used).toBe(86000)
 })
 
-test('a compaction refreshes the context and moves the prompt’s start down to it', async ($, on) => {
-  const { state, store } = backend(on, { ...CONTEXT_ONLY, contextStart: 60000 })
+test('each request of the main turn reads the context and the cache again; a subagent’s does not', async ($, on) => {
+  const { state } = backend(on, SEED)
+  on('session.usage', () => usageWith(70000, { expiresAt: 200_000, ttl: '5m' }))
+  on('clock.after', () => ({ value: undefined }))
+  on('turn.step', async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [] } as never
+  })
+  const step = async (agentId?: string) => {
+    const stream = $.turn.step({ turnId: 't1', index: 0, model: 'opus', messageCount: 1, ...(agentId ? { agentId } : {}) } as never)
+    for await (const _ of stream);
+    await sleep(50)
+  }
+
+  await step('agent-1')
+  expect((state.get('context') as { used: number }).used).toBe(84000)
+  expect(state.get('promptCache') ?? null).toBe(null)
+  await step()
+  expect((state.get('context') as { used: number }).used).toBe(90000)
+  expect(state.get('promptCache')).toEqual({ expiresAt: 200_000, ttl: '5m' })
+})
+
+test('a compaction refreshes the context and the cache and moves the prompt’s start down to it', async ($, on) => {
+  const { state, store } = backend(on, { ...CONTEXT_ONLY, contextStart: 60000, promptCache: { expiresAt: 200_000, ttl: '5m' } })
   const summary = [{ role: 'user', text: 'summary', toolUses: [] }]
   on('session.compact', () => ({ messages: summary as never }))
   on('clock.after', () => ({ value: undefined }))
@@ -803,6 +837,7 @@ test('a compaction refreshes the context and moves the prompt’s start down to 
   expect((state.get('context') as { used: number }).used).toBe(25000)
   expect(state.get('contextStart')).toBe(25000)
   expect((store.get('promptMarks') as Record<string, { contextStart: number }>)['session-1']?.contextStart).toBe(25000)
+  expect(state.get('promptCache')).toBe(null)
 })
 
 const cacheBar = async (ui: Awaited<ReturnType<typeof mount>>) => {

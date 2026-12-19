@@ -1,5 +1,13 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, RenderChildren, SessionPromptCache, SessionRateLimit, Timer } from 'claude-code'
+import type {
+  EngineInterface,
+  Register,
+  RenderChildren,
+  SessionContextBreakdown,
+  SessionPromptCache,
+  SessionRateLimit,
+  Timer,
+} from 'claude-code'
 
 import type {
   CacheReading,
@@ -208,8 +216,17 @@ const isSameContext = (a: ContextReading, b: ContextReading | null) =>
   a.segments.length === b.segments.length &&
   a.segments.every((s, i) => isSameSegment(s, b.segments[i]))
 
-const refreshContext = async ($: EngineInterface) => {
-  const window = (await $.session.usage({ breakdown: 'summary' })).context.breakdown
+const refreshContext = async ($: EngineInterface) => saveContext($, (await $.session.usage({ breakdown: 'summary' })).context.breakdown)
+
+// The engine measures the session after each main turn. Between those the turn's requests move the cache's expiry and
+// grow the context, a typed prompt adds to it, and a compaction, /clear or rewind shrinks it.
+const refreshLive = async ($: EngineInterface) => {
+  const usage = await $.session.usage({ breakdown: 'summary' })
+  await savePromptCache($, usage.promptCache)
+  await saveContext($, usage.context.breakdown)
+}
+
+const saveContext = async ($: EngineInterface, window: SessionContextBreakdown | undefined) => {
   if (!window) return
   const segments: ContextSegment[] = []
   for (const { id, name, tokens, color, kind } of window.categories) {
@@ -1121,13 +1138,26 @@ export const register: Register = on => {
     return result
   })
 
-  // A compaction raises no `session.measure` until the next response. The conversation is swapped once the hooks
-  // return, so the refresh waits for that.
+  // A compaction, /clear or rewind raises no `session.measure` until the next response. The conversation is swapped
+  // once the hooks return, so the refresh waits for that.
   on('session.compact', async ($, e, next) => {
     const result = await next(e)
     if (e.trigger !== 'precompute' && e.agentId === undefined && !result.skip) {
-      $.clock.after(0, () => refreshContext($))
+      $.clock.after(0, () => refreshLive($))
     }
+    return result
+  })
+
+  on('session.load', async ($, e, next) => {
+    const result = await next(e)
+    if (!result.skip) $.clock.after(0, () => refreshLive($))
+    return result
+  })
+
+  // Off the step, so the next request doesn't wait on the reading.
+  on('turn.step', async function* ($, e, next) {
+    const result = yield* next(e)
+    if (e.agentId === undefined) $.clock.after(0, () => refreshLive($))
     return result
   })
 
@@ -1173,6 +1203,8 @@ export const register: Register = on => {
       await update($, notificationTurn, () => false)
       await update($, promptEndPending, () => false)
       await setPromptMarks($, start, null)
+      // After `contextStart` is taken, so the prompt's own text counts as what it added.
+      $.clock.after(0, () => refreshLive($))
     }
     await refreshMcp($)
     return next(e)
