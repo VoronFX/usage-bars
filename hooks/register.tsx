@@ -10,6 +10,7 @@ import type {
 } from 'claude-code'
 
 import type {
+  CacheMode,
   CacheReading,
   ContextColors,
   ContextReading,
@@ -42,16 +43,20 @@ const order = atom({ plugin: 'usage-bars', key: 'order' } as const, [])
 const theme = atom({ plugin: 'usage-bars', key: 'theme' } as const, 'dark')
 const contextColors = atom({ plugin: 'usage-bars', key: 'contextColors' } as const, 'single')
 const fade = atom({ plugin: 'usage-bars', key: 'fade' } as const, true)
+const cacheMode = atom({ plugin: 'usage-bars', key: 'cacheMode' } as const, 'drain')
 
 // The settings live in the shared store so they survive restarts and reach every open session within SYNC_MS.
 const ORDER_KEY = 'order'
 const THEME_KEY = 'theme'
 const CONTEXT_COLORS_KEY = 'contextColors'
 const FADE_KEY = 'fade'
+const CACHE_MODE_KEY = 'cacheMode'
 const THEMES: Theme[] = ['dark', 'light']
 const CONTEXT_COLORS: ContextColors[] = ['single', 'category', 'dialog']
+const CACHE_MODES: CacheMode[] = ['drain', 'fill']
 const isTheme = (value: unknown): value is Theme => THEMES.includes(value as Theme)
 const isContextColors = (value: unknown): value is ContextColors => CONTEXT_COLORS.includes(value as ContextColors)
+const isCacheMode = (value: unknown): value is CacheMode => CACHE_MODES.includes(value as CacheMode)
 // State from a version without the setting, or never set, reads as the default.
 const readTheme = async ($: EngineInterface): Promise<Theme> => {
   const value = await read($, theme)
@@ -62,6 +67,10 @@ const readContextColors = async ($: EngineInterface): Promise<ContextColors> => 
   return isContextColors(value) ? value : 'single'
 }
 const readFade = async ($: EngineInterface) => (await read($, fade)) !== false
+const readCacheMode = async ($: EngineInterface): Promise<CacheMode> => {
+  const value = await read($, cacheMode)
+  return isCacheMode(value) ? value : 'drain'
+}
 const SECTIONS: Section[] = ['5h', 'week', 'fable', 'cache', 'context', 'categories', 'mcp', 'caffeine']
 // What an empty `order` draws.
 const DEFAULT_LAYOUT: OrderToken[] = ['5h', 'week', 'mcp', '|', 'context', 'categories', 'categories']
@@ -83,6 +92,8 @@ const loadSettings = async ($: EngineInterface) => {
   if (isContextColors(savedColors)) await update($, contextColors, current => (current === savedColors ? current : savedColors))
   const savedFade = await $.store.get(FADE_KEY)
   if (typeof savedFade === 'boolean') await update($, fade, current => (current === savedFade ? current : savedFade))
+  const savedCacheMode = await $.store.get(CACHE_MODE_KEY)
+  if (isCacheMode(savedCacheMode)) await update($, cacheMode, current => (current === savedCacheMode ? current : savedCacheMode))
 }
 
 const HELP = `/usage-bars layout              show the current layout
@@ -95,6 +106,9 @@ const HELP = `/usage-bars layout              show the current layout
                                   category  a fixed colour per category, messages blue
                                   dialog    by position, as the /context dialog does
 /usage-bars fade on|off         draw the fill outside a bar's span faint (default on)
+/usage-bars cache drain|fill    how the cache bar moves (default drain):
+                                  drain     shrinks as the cache ages, "cold" once expired
+                                  fill      grows as the cache ages, "expired" at the end
 /usage-bars refresh             re-read MCP servers, context and usage limits now
 
 Writing a layout
@@ -108,8 +122,9 @@ Sections
   week         weekly limit, with the time until it resets; the part used
                before the current 5h window is drawn fainter
   fable        Fable limit ("—" until Claude Code reports it)
-  cache        what's left of the prompt cache's life, shrinking as it ages;
-               orange when about to expire
+  cache        the prompt cache's life, shrinking as it ages (or growing, with
+               cache fill); orange when about to expire, empty and "cold"
+               before anything is cached
   context      context window bar; in single colour only what your last prompt
                added is bright
   categories   context categories, largest first; more rows show more of them
@@ -136,12 +151,19 @@ Examples
     Context
     categories`
 
-type Settings = { order: readonly OrderToken[]; theme: Theme; contextColors: ContextColors; fade: boolean }
+type Settings = {
+  order: readonly OrderToken[]
+  theme: Theme
+  contextColors: ContextColors
+  fade: boolean
+  cacheMode: CacheMode
+}
 const readSettings = async ($: EngineInterface): Promise<Settings> => ({
   order: await read($, order),
   theme: await readTheme($),
   contextColors: await readContextColors($),
   fade: await readFade($),
+  cacheMode: await readCacheMode($),
 })
 
 const describeSettings = (settings: Settings) => {
@@ -153,6 +175,7 @@ const describeSettings = (settings: Settings) => {
     `Theme: ${settings.theme}.`,
     `Context bar: ${settings.contextColors}.`,
     `Fading: ${settings.fade ? 'on' : 'off'}.`,
+    `Cache bar: ${settings.cacheMode}.`,
     'Run "/usage-bars help" for how to change it.',
   ].join(' ')
 }
@@ -181,6 +204,11 @@ const runCommand = async ($: EngineInterface, args: string) => {
     await update($, fade, () => isOn)
     await $.store.set(FADE_KEY, isOn)
     return describeSettings({ ...settings, fade: isOn })
+  }
+  if (verb === 'cache' && rest.length === 1 && isCacheMode(word)) {
+    await update($, cacheMode, () => word)
+    await $.store.set(CACHE_MODE_KEY, word)
+    return describeSettings({ ...settings, cacheMode: word })
   }
   if (verb !== 'layout') return HELP
   if (rest.length === 0) return describeSettings(settings)
@@ -608,8 +636,19 @@ const withCaffeine = (cache: CacheReading | null, caffeine: Caffeine): CacheRead
     ? { ...cache, expiresAt: caffeine.warmUntil }
     : cache
 
-const cacheText = (ms: number) =>
-  ms <= 0 ? 'cold' : ms >= MINUTE_MS ? `${Math.ceil(ms / MINUTE_MS)}m` : `${Math.ceil(ms / 1000)}s`
+const countdownText = (ms: number) => (ms >= MINUTE_MS ? `${Math.ceil(ms / MINUTE_MS)}m` : `${Math.ceil(ms / 1000)}s`)
+
+// `drain` fills the bar with the share of the cache's life ahead, `fill` with the share gone, full and `expired` once
+// it has run out. With nothing cached both are empty and cold.
+const cacheView = (cache: CacheReading | null, mode: CacheMode, now: number) => {
+  const { ms, percent } = cacheLeft(cache, now)
+  const isFilling = mode === 'fill' && cache?.expiresAt !== undefined
+  return {
+    percentLeft: percent,
+    percentFilled: isFilling ? 100 - percent : percent,
+    text: ms > 0 ? countdownText(ms) : isFilling ? 'expired' : 'cold',
+  }
+}
 
 // The bar shrinks as the cache ages, so while it's warm and in the layout the panel is redrawn at each percent of its
 // life (3s of a 5m cache), and in its last minute at each second the countdown shows, the last one being its expiry.
@@ -1027,6 +1066,7 @@ type RemoteViewInput = {
   contextColors: ContextColors
   contextSpan: Span | undefined
   cache: CacheReading | null
+  cacheMode: CacheMode
   servers: readonly McpServer[]
   caffeine: Caffeine
   now: number
@@ -1034,7 +1074,7 @@ type RemoteViewInput = {
 
 // The limits the panel draws: those the layout places, then windows without a section of their own (a spend limit).
 const remoteView = (input: RemoteViewInput): RemoteView => {
-  const { tokens, limits, spanOf, ctx, contextColors, contextSpan, cache, servers, caffeine, now } = input
+  const { tokens, limits, spanOf, ctx, contextColors, contextSpan, cache, cacheMode, servers, caffeine, now } = input
   const sections = [...new Set(tokens.filter(isSection))]
   const placedKinds = ORDER.filter(kind => {
     const section = SECTION_OF_KIND[kind]
@@ -1081,13 +1121,8 @@ const remoteView = (input: RemoteViewInput): RemoteView => {
       text: serverText(server),
     })),
     caffeine: { status: caffeine.status, text: caffeineText(caffeine, now) },
-    cache: cache ? remoteCache(cache, now) : null,
+    cache: cache ? { ...cache, mode: cacheMode, ...cacheView(cache, cacheMode, now) } : null,
   }
-}
-
-const remoteCache = (cache: CacheReading, now: number): NonNullable<RemoteView['cache']> => {
-  const { ms, percent } = cacheLeft(cache, now)
-  return { ...cache, percentLeft: percent, text: cacheText(ms) }
 }
 
 export const register: Register = on => {
@@ -1097,7 +1132,7 @@ export const register: Register = on => {
     await $.command.register({
       name: 'usage-bars',
       description: 'Show or set the usage-bars layout, or refresh what it shows',
-      argumentHint: '[layout <section>… c <section>… | layout reset | theme light|dark | refresh | help]',
+      argumentHint: '[layout <section>… c <section>… | layout reset | theme light|dark | cache drain|fill | refresh | help]',
       immediate: true,
     })
 
@@ -1244,13 +1279,26 @@ export const register: Register = on => {
     const caffeine = await readCaffeine($)
     const isFading = await readFade($)
     const colorMode = await readContextColors($)
+    const cacheBarMode = await readCacheMode($)
     const cache = withCaffeine(await read($, promptCache), caffeine)
     if (cache?.expiresAt !== armedFor) void armCacheRedraw($)
     const { limits, spanOf } = await limitsNow($, current, now, isFading)
     const contextSpan = ctx && isFading && colorMode === 'single' ? contextPromptSpan(ctx, await read($, contextStart)) : undefined
     const { Box, Text } = $.ui.resolve(e)
     if (isRemote) {
-      const view = remoteView({ tokens, limits, spanOf, ctx, contextColors: colorMode, contextSpan, cache, servers, caffeine, now })
+      const view = remoteView({
+        tokens,
+        limits,
+        spanOf,
+        ctx,
+        contextColors: colorMode,
+        contextSpan,
+        cache,
+        cacheMode: cacheBarMode,
+        servers,
+        caffeine,
+        now,
+      })
       return <Text>{JSON.stringify(view)}</Text>
     }
 
@@ -1383,12 +1431,12 @@ export const register: Register = on => {
     )
 
     const cacheRow = (labelCells: number) => {
-      const { ms, percent } = cacheLeft(cache, now)
+      const { percentLeft, percentFilled, text } = cacheView(cache, cacheBarMode, now)
       return (
         <Box key="cache" flexDirection="row" flexWrap="nowrap" gap={1} alignItems="center">
           {cell(labelCells, 'Cache', true)}
-          {spanBar(percent, undefined, CELLS, 100 - percent)}
-          {cell(PERCENT_CELLS, cacheText(ms), ms <= 0)}
+          {spanBar(percentFilled, undefined, CELLS, 100 - percentLeft)}
+          {cell(PERCENT_CELLS, text, text === 'cold')}
           {cell(DETAIL_CELLS, cache ? `of ${cache.ttl}` : '', true)}
         </Box>
       )

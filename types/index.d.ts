@@ -57,6 +57,12 @@ export type Theme = 'dark' | 'light'
 export type ContextColors = 'single' | 'category' | 'dialog'
 
 /**
+ * How the cache bar moves: `drain` shrinks from full as the cache ages and reads `cold` once it has expired; `fill`
+ * grows from empty and reads `expired` at the end. Both are empty and `cold` before anything is cached.
+ */
+export type CacheMode = 'drain' | 'fill'
+
+/**
  * One limit as a remote app draws it. `span` is the stretch drawn bright, in percent of the limit; the fill outside it
  * is faint. `resetsIn` is the countdown as of the render. `isMissing`: the layout places it, but no reading has it yet.
  */
@@ -91,8 +97,18 @@ export type RemoteView = {
   } | null
   mcp: { name: string; isConnected: boolean; problem?: McpProblem; text: string }[]
   caffeine: { status: string; text: string }
-  /** `percentLeft` of the cache's life and `text`, the time left or `cold`, as of the render; null before a reading. */
-  cache: { ttl: '5m' | '1h'; expiresAt?: number; percentLeft: number; text: string } | null
+  /**
+   * `percentLeft` of the cache's life and `text`, the time left, `cold` or `expired`, as of the render; null before a
+   * reading. `percentFilled` is the share the bar draws filled in its `mode`.
+   */
+  cache: {
+    ttl: '5m' | '1h'
+    expiresAt?: number
+    mode: CacheMode
+    percentLeft: number
+    percentFilled: number
+    text: string
+  } | null
 }
 
 declare module 'claude-code' {
@@ -123,6 +139,8 @@ declare module 'claude-code' {
       contextColors: ContextColors
       /** Whether bars draw the fill outside their span faint; on until set. */
       fade: boolean
+      /** `drain` until set. */
+      cacheMode: CacheMode
     }
   }
 }

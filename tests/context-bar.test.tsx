@@ -192,11 +192,11 @@ test('/usage-bars changes and reports the layout', async ($, on) => {
   const run = async (args: string) => (await $.command.run({ command: 'usage-bars', args } as never)).text ?? ''
 
   expect(await run('layout')).toBe(
-    'Layout: 5h week mcp | context categories categories (default). Not shown: fable, cache, caffeine. Theme: dark. Context bar: single. Fading: on. Run "/usage-bars help" for how to change it.',
+    'Layout: 5h week mcp | context categories categories (default). Not shown: fable, cache, caffeine. Theme: dark. Context bar: single. Fading: on. Cache bar: drain. Run "/usage-bars help" for how to change it.',
   )
 
   expect(await run('layout week 5h|context categories categories | mcp')).toBe(
-    'Layout: week 5h | context categories categories | mcp. Not shown: fable, cache, caffeine. Theme: dark. Context bar: single. Fading: on. Run "/usage-bars help" for how to change it.',
+    'Layout: week 5h | context categories categories | mcp. Not shown: fable, cache, caffeine. Theme: dark. Context bar: single. Fading: on. Cache bar: drain. Run "/usage-bars help" for how to change it.',
   )
   expect(store.get('order')).toEqual(['week', '5h', '|', 'context', 'categories', 'categories', '|', 'mcp'])
   expect(await run('layout reset')).toContain('(default).')
@@ -886,6 +886,25 @@ for (const promptCache of [null, { ttl: '1h' }, { expiresAt: -1, ttl: '1h' }]) {
     const ui = await mount($, 'terminal')
     expect((await ui.find({ type: 'Text', text: 'cold' }))?.text).toBe('cold')
     expect((await ui.findAll({ type: 'Text' })).some(t => t.text?.includes('█'))).toBe(false)
+    await ui.unmount()
+  })
+}
+
+// Before anything is cached the filling bar is empty and cold, as the shrinking one is.
+for (const [promptCache, expected, text] of [
+  [{ expiresAt: 270_000, ttl: '5m' }, ['10%', '#0e70c0'], '5m'],
+  [{ expiresAt: 30_000, ttl: '5m' }, ['90%', '#d97757'], '30s'],
+  [{ expiresAt: -1, ttl: '5m' }, ['100%', '#d97757'], 'expired'],
+  [{ ttl: '5m' }, [undefined, undefined], 'cold'],
+  [null, [undefined, undefined], 'cold'],
+] as const) {
+  test(`with /usage-bars cache fill the cache bar fills to ${expected[0]} and reads "${text}" for ${JSON.stringify(promptCache)}`, async ($, on) => {
+    const { store } = backend(on, { ...SEED, order: ['cache'], promptCache })
+    expect((await $.command.run({ command: 'usage-bars', args: 'cache fill' } as never)).text).toContain('Cache bar: fill.')
+    expect(store.get('cacheMode')).toBe('fill')
+    const ui = await mount($, 'vscode')
+    expect(await cacheBar(ui)).toEqual([...expected])
+    expect((await ui.find({ type: 'Text', text }))?.text).toBe(text)
     await ui.unmount()
   })
 }

@@ -13,7 +13,7 @@ The panel is made of sections. You choose which ones appear and where (see [Layo
 | `5h` | Usage of the 5-hour session limit, with the time until it resets. Only what your last prompt in this session used, from its start to its end, is bright. What came before it, and what other sessions used after it ended, is drawn fainter, and so is all of it before your first prompt. |
 | `week` | Usage of the weekly limit, with the time until it resets. The part used before the current 5-hour window is drawn fainter, so the brighter tail is what this window added. |
 | `fable` | Usage of the Fable limit. Shows `—` until Claude Code reports it. |
-| `cache` | How much of the prompt cache's life is left, with the time left and its lifetime (`of 5m` or `of 1h`). The bar shrinks as the cache ages and fills again with each request. It turns Claude orange once a fifth or less is left, and reads `cold` once the cache has expired or before anything is cached. With the VoronFX cache-caffeine on, it also counts that plugin's fork pokes, which read the cache outside the conversation where Claude Code's own figure does not see them. |
+| `cache` | How much of the prompt cache's life is left, with the time left and its lifetime (`of 5m` or `of 1h`). The bar shrinks as the cache ages and fills again with each request. It turns Claude orange once a fifth or less is left, and reads `cold` once the cache has expired or before anything is cached. With `/usage-bars cache fill` it runs the other way: it fills as the cache ages and reads `expired` when full, still empty and `cold` before anything is cached. With the VoronFX cache-caffeine on, it also counts that plugin's fork pokes, which read the cache outside the conversation where Claude Code's own figure does not see them. |
 | `context` | How full the context window is, with the percentage and `used/max` tokens. By default one color, like the limit bars, with only what your last prompt added bright; see [Context bar colors](#context-bar-colors) for per-category colors. |
 | `categories` | The context categories (messages, system tools, memory files, …) with their tokens and share of the window, largest first. |
 | `mcp` | Each MCP server, with a green dot when it's connected and a red dot when it isn't: `(failed)` or `(needs sign-in)` when it couldn't connect, `(disconnected)` when it drops. It updates at each prompt and every 15 seconds. |
@@ -43,6 +43,7 @@ Other commands:
 | `/usage-bars theme light` | Uses colors made for a light editor theme. `/usage-bars theme dark` switches back (the default). |
 | `/usage-bars context single\|category\|dialog` | How the context bar is colored (see [Context bar colors](#context-bar-colors)). |
 | `/usage-bars fade on\|off` | Whether bars draw the fill outside their bright span faint (on by default). |
+| `/usage-bars cache drain\|fill` | Whether the cache bar shrinks as the cache ages (`drain`, the default) or fills up (`fill`). |
 | `/usage-bars refresh` | Re-reads MCP servers, context and usage limits now, without waiting for the next prompt. Servers no longer in the session drop out of the list. |
 | `/usage-bars` or `/usage-bars help` | Shows the syntax, every section and examples. |
 
