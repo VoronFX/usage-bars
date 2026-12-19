@@ -207,7 +207,7 @@ claude plugin test .
 cd previews/capture && npm ci && node capture.mjs
 ```
 
-To keep it off your desktop, [vm.ps1](previews/capture/vm.ps1) runs it on a Hyper-V VM: it restores a checkpoint, unpacks Node and VS Code if the checkpoint lacks them, runs the capture as a scheduled task on the desktop of a signed-in account (a disconnected session works and stays off the VM's screen), copies the images back and turns the VM off:
+To keep it off your desktop, [vm.ps1](previews/capture/vm.ps1) runs it on a Hyper-V VM: it restores a checkpoint, unpacks Node and VS Code if the checkpoint lacks them, runs the capture as a scheduled task on the desktop of a signed-in account (a disconnected session works and stays off the VM's screen), copies the images back and turns the VM off. Downloads are checked against their published SHA-256, only the shots are copied back, and a VM that's already on is left alone unless you add `-Force`, since another session may be using it:
 
 ```powershell
 $cred = Get-Credential   # an account signed in at the checkpoint
