@@ -1,6 +1,6 @@
 # claude-vscode-usage-bars
 
-A unofficial Claude Code mod that shows your plan limits, context window and MCP server status in a compact panel above the prompt, so you don't have to open `/usage` or `/context` to check them.
+An unofficial Claude Code mod that shows your plan limits, context window and MCP server status in a compact panel above the prompt, so you don't have to open `/usage` or `/context` to check them.
 
 <p align="center"><img src="previews/default.png" alt="Usage bars above the prompt in the VS Code extension"></p>
 
