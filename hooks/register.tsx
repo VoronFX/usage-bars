@@ -96,19 +96,20 @@ const loadSettings = async ($: EngineInterface) => {
   if (isCacheMode(savedCacheMode)) await update($, cacheMode, current => (current === savedCacheMode ? current : savedCacheMode))
 }
 
-const HELP = `/usage-bars layout              show the current layout
+const HELP = `/usage-bars                     this help (also /usage-bars help)
+/usage-bars layout              show the layout and the other settings
 /usage-bars layout <words>…     set the layout
 /usage-bars layout reset        go back to the default layout
-/usage-bars theme light|dark    colours for a light or dark editor theme
+/usage-bars theme dark|light    colours for a dark or light editor theme (default dark)
 /usage-bars context single|category|dialog
                                 how the context bar is coloured (default single):
                                   single    one colour, as the limit bars
                                   category  a fixed colour per category, messages blue
                                   dialog    by position, as the /context dialog does
-/usage-bars fade on|off         draw the fill outside a bar's span faint (default on)
+/usage-bars fade on|off         draw the fill outside a bar's bright span faint (default on)
 /usage-bars cache drain|fill    how the cache bar moves (default drain):
                                   drain     shrinks as the cache ages, "cold" once expired
-                                  fill      grows as the cache ages, "expired" at the end
+                                  fill      grows as the cache ages, "expired" once full
 /usage-bars refresh             re-read MCP servers, context and usage limits now
 
 Writing a layout
@@ -117,19 +118,21 @@ Writing a layout
   neighbouring columns to make it span them. Only the sections you list are shown.
 
 Sections
-  5h           5-hour limit, with the time until it resets; only what your last
-               prompt used is bright, from its start to its end
-  week         weekly limit, with the time until it resets; the part used
-               before the current 5h window is drawn fainter
+  5h           5-hour limit and the time until it resets; only what your last
+               prompt used is bright
+  week         weekly limit and the time until it resets; what was used before
+               the current 5h window is fainter
   fable        Fable limit ("—" until Claude Code reports it)
-  cache        the prompt cache's life, shrinking as it ages (or growing, with
-               cache fill); orange when about to expire, empty and "cold"
-               before anything is cached
-  context      context window bar; in single colour only what your last prompt
-               added is bright
+  cache        the prompt cache's time left, of its 5m or 1h life; empty and
+               "cold" before anything is cached
+  context      context window, with percent and used/max tokens; in single
+               colour only what your last prompt added is bright
   categories   context categories, largest first; more rows show more of them
-  mcp          MCP servers, connected or not
-  caffeine     the cache-caffeine plugin: on or off, next poke or pause on the VoronFX fork (switch it with /caffeine)
+  mcp          MCP servers: connected, failed, needs sign-in or disconnected
+  caffeine     the cache-caffeine plugin: on or off and for how long; on the
+               VoronFX fork also the next poke or a pause, and the last poke
+               (switch it with /caffeine)
+  A limit with no section of its own (a spend limit) gets a row under the panel.
 
 Examples
   layout 5h week mcp c context categories categories      (the default)
@@ -1131,8 +1134,9 @@ export const register: Register = on => {
 
     await $.command.register({
       name: 'usage-bars',
-      description: 'Show or set the usage-bars layout, or refresh what it shows',
-      argumentHint: '[layout <section>… c <section>… | layout reset | theme light|dark | cache drain|fill | refresh | help]',
+      description: 'Show or set the usage-bars layout and look, or refresh what it shows',
+      argumentHint:
+        '[layout <section>… c <section>… | layout reset | theme dark|light | context single|category|dialog | fade on|off | cache drain|fill | refresh | help]',
       immediate: true,
     })
 

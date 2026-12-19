@@ -38,7 +38,7 @@ Other commands:
 
 | Command | What it does |
 |---|---|
-| `/usage-bars layout` | Shows the current layout. |
+| `/usage-bars layout` | Shows the current layout and the other settings. |
 | `/usage-bars layout reset` | Goes back to the default layout. |
 | `/usage-bars theme light` | Uses colors made for a light editor theme. `/usage-bars theme dark` switches back (the default). |
 | `/usage-bars context single\|category\|dialog` | How the context bar is colored (see [Context bar colors](#context-bar-colors)). |
