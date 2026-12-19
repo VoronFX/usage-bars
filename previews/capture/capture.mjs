@@ -25,7 +25,6 @@ const { values: options } = parseArgs({
     code: { type: 'string' },
     only: { type: 'string' },
     dump: { type: 'boolean', default: false },
-    port: { type: 'string', default: '9333' },
     'install-only': { type: 'boolean', default: false },
     update: { type: 'boolean', default: false },
     look: { type: 'string' },
@@ -76,10 +75,24 @@ const installClaudeCode = codeExe => {
   })
 }
 
+// `--update` can leave the old version's folder beside the new one: the newest by version, not by name (2.1.99 sorts
+// after 2.1.100 as text).
+const newestClaudeCode = () => {
+  const version = name => (name.match(/-(\d+)\.(\d+)\.(\d+)/)?.slice(1) ?? []).map(Number)
+  const newer = (a, b) => {
+    const [x, y] = [version(a), version(b)]
+    const at = x.findIndex((part, i) => part !== y[i])
+    return at === -1 ? 0 : x[at] - (y[at] ?? 0)
+  }
+  return readdirSync(EXTENSIONS)
+    .filter(name => name.startsWith('anthropic.claude-code-'))
+    .sort(newer)
+    .at(-1)
+}
+
 // The look the installed extension declares as its default, so the previews switch when it does.
 const newLookDefault = () => {
-  const installed = readdirSync(EXTENSIONS).filter(name => name.startsWith('anthropic.claude-code-')).sort().at(-1)
-  const manifest = JSON.parse(readFileSync(join(EXTENSIONS, installed, 'package.json'), 'utf8'))
+  const manifest = JSON.parse(readFileSync(join(EXTENSIONS, newestClaudeCode(), 'package.json'), 'utf8'))
   const sections = [manifest.contributes?.configuration ?? []].flat()
   return sections.find(section => section.properties?.['claudeCode.newLook'])?.properties['claudeCode.newLook'].default ?? false
 }
@@ -148,7 +161,8 @@ const launch = (codeExe, dirs) =>
     [
       `--user-data-dir=${dirs.data}`,
       `--extensions-dir=${dirs.extensions}`,
-      `--remote-debugging-port=${options.port}`,
+      // Any free port: VS Code names it in its profile, which this run made, so no other app can answer in its place.
+      '--remote-debugging-port=0',
       '--force-device-scale-factor=1',
       // A disconnected session's window counts as hidden, which would stop it painting.
       '--disable-renderer-backgrounding',
@@ -161,10 +175,20 @@ const launch = (codeExe, dirs) =>
       dirs.workspace,
     ],
     // On VS Code too, not only in claudeCode.environmentVariables: the extension reads the folder's trust itself.
-    { stdio: 'ignore', detached: false, env: { ...process.env, ...claudeEnv(dirs) } },
+    { stdio: 'ignore', detached: false, env: { ...callerEnv(), ...claudeEnv(dirs) } },
   )
 
 const claudeEnv = dirs => ({ CLAUDE_CONFIG_DIR: dirs.config, CLAUDE_CODE_PLUGIN_DIRS: options.repo })
+
+// Run from a Claude session, the environment holds that session's identity and messaging credential, and maybe a real
+// API key that would take the dummy one's place: none of it reaches the preview's Claude Code.
+const callerEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(ANTHROPIC_|CLAUDE)/i.test(name)))
+
+const debuggingPort = dirs =>
+  waitFor('the debugging port', async () => {
+    const port = readFileSync(join(dirs.data, 'DevToolsActivePort'), 'utf8').split('\n')[0]?.trim()
+    return port && (await fetch(`http://127.0.0.1:${port}/json/version`)).ok ? port : undefined
+  })
 
 const workbenchPage = browser =>
   waitFor('the VS Code window', async () =>
@@ -211,9 +235,10 @@ const send = async (page, frame, text, reply) => {
 }
 const DEMO_REPLY = 'Showing the'
 
+// A demo, its reply and the screenshot take a few seconds.
 const awayFromMinuteEnd = async () => {
   const seconds = new Date().getSeconds()
-  if (seconds >= 45) await sleep((61 - seconds) * 1000)
+  if (seconds >= 55) await sleep((61 - seconds) * 1000)
 }
 const SETTINGS_REPLY = 'for how to change it'
 
@@ -257,9 +282,10 @@ const lowest = async locator => {
 }
 
 const shoot = async (page, frame, shot) => {
-  const band = await markBox(frame, await lowest(frame.getByText(BAND_TITLE, { exact: true })), 'band')
-  if (!band) throw new Error(`No "${BAND_TITLE}" box for ${shot.file}`)
+  const title = await lowest(frame.getByText(BAND_TITLE, { exact: true }))
+  const band = title && (await markBox(frame, title, 'band'))
   const prompt = await markBox(frame, frame.locator(PROMPT).first(), 'prompt')
+  if (!band || !prompt) throw new Error(`No ${band ? 'prompt box' : `"${BAND_TITLE}" panel`} to take ${shot.file} from`)
   const area = union(shot.withPrompt ? [band, prompt] : [band])
   const top = area.y - PADDING
   // In the old look the prompt box sits right under the panel: a shot of the panel alone stops short of its border.
@@ -299,6 +325,8 @@ const saveFailure = async page => {
 }
 
 const main = async () => {
+  const shots = SHOTS.filter(s => !options.only || s.file === options.only)
+  if (shots.length === 0) throw new Error(`No shot named "${options.only}" in shots.mjs`)
   const codeExe = findCode()
   installClaudeCode(codeExe)
   if (options['install-only']) return
@@ -306,8 +334,7 @@ const main = async () => {
   const code = launch(codeExe, dirs)
   let page
   try {
-    await waitFor('the debugging port', async () => (await fetch(`http://127.0.0.1:${options.port}/json/version`)).ok)
-    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${options.port}`)
+    const browser = await chromium.connectOverCDP(`http://127.0.0.1:${await debuggingPort(dirs)}`)
     page = await workbenchPage(browser)
     // Emulated, so the layout doesn't depend on the window or the screen it's on.
     await page.setViewportSize({ width: Number(options.width), height: Number(options.height) })
@@ -326,7 +353,7 @@ const main = async () => {
 
     const applied = {}
     let editorTheme = 'dark'
-    for (const shot of SHOTS.filter(s => !options.only || s.file === options.only)) {
+    for (const shot of shots) {
       const wanted = { ...DEFAULTS, ...shot }
       if (wanted.theme !== editorTheme) {
         writeVsSettings(dirs, wanted.theme)
@@ -339,17 +366,24 @@ const main = async () => {
         applied[setting] = wanted[setting]
       }
       await page.setViewportSize({ width: wanted.width ?? Number(options.width), height: Number(options.height) })
-      // Last, so the countdowns read the demo's own figures; they hold them until the next minute starts.
-      await awayFromMinuteEnd()
-      await send(page, frame, `/usage-bars demo ${wanted.demo}`, DEMO_REPLY)
-      await shoot(page, frame, shot)
+      // Last, so the countdowns read the demo's own figures; they hold them until the next minute starts, so a shot
+      // that took past it is taken again.
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await awayFromMinuteEnd()
+        const minute = Math.floor(Date.now() / 60_000)
+        await send(page, frame, `/usage-bars demo ${wanted.demo}`, DEMO_REPLY)
+        await shoot(page, frame, shot)
+        if (Math.floor(Date.now() / 60_000) === minute) break
+      }
     }
   } catch (error) {
     if (page) await saveFailure(page).catch(() => undefined)
     throw error
   } finally {
-    // Code.exe starts a tree of helpers; killing the first leaves them running.
-    execFileSync('taskkill', ['/pid', String(code.pid), '/T', '/F'], { stdio: 'ignore' })
+    // Code.exe starts a tree of helpers; killing the first leaves them running. It may have exited already.
+    try {
+      execFileSync('taskkill', ['/pid', String(code.pid), '/T', '/F'], { stdio: 'ignore' })
+    } catch {}
   }
 }
 
