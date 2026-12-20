@@ -1,7 +1,14 @@
 {
   "name": "usage-bars",
   "version": "0.22.0",
-  "author": { "name": "Ihor Voronin" },
-  "description": "Plan limits (5h, week, Fable), context window, context categories and MCP status above the prompt, in a layout you set with /usage-bars layout",
+  "description": "Plan limits (5h, week, Fable), context window and categories, prompt cache, MCP status and cache-caffeine above the prompt, in a layout you set with /usage-bars layout.",
+  "author": {
+    "name": "Ihor Voronin",
+    "url": "https://github.com/VoronFX"
+  },
+  "homepage": "https://github.com/VoronFX/usage-bars#readme",
+  "repository": "https://github.com/VoronFX/usage-bars",
+  "license": "MIT",
+  "keywords": ["usage", "limits", "context window", "prompt cache", "mcp", "status", "mod"],
   "types": "./types/index.d.ts"
 }

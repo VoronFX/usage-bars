@@ -1,12 +1,17 @@
 {
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "voronfx",
-  "owner": { "name": "Ihor Voronin" },
-  "description": "Plan limit, context window and MCP status bars above the Claude Code prompt",
+  "owner": {
+    "name": "Ihor Voronin",
+    "url": "https://github.com/VoronFX"
+  },
+  "description": "usage-bars: a Claude Code mod that shows plan limits, the context window, the prompt cache and MCP status above the prompt.",
   "plugins": [
     {
       "name": "usage-bars",
       "source": "./",
-      "description": "Plan limits (5h, week, Fable), context window, context categories and MCP status above the prompt, in a layout you set with /usage-bars layout"
+      "description": "Plan limits (5h, week, Fable), context window and categories, prompt cache, MCP status and cache-caffeine above the prompt, in a layout you set with /usage-bars layout.",
+      "category": "productivity"
     }
   ]
 }
