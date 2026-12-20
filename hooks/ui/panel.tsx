@@ -11,9 +11,9 @@ import type { LayoutNode } from '../layout'
 import { layoutOf, range, SECTIONS, splitGrid, toGrid } from '../layout'
 import { readSettings } from '../settings'
 import { readView } from '../view'
+import { isDataRequest, modData } from './mod-data'
 import { PALETTES } from './palette'
 import { rearmCacheRedrawIfMoved } from './redraw'
-import { isRemoteRender, remoteView } from './remote-view'
 import { labelCells } from './cells'
 import { ROW_HEIGHT, rowsFor } from './rows'
 
@@ -26,15 +26,16 @@ type Block = { label: string; draw: (labelCells: number, rows: number) => Render
 
 // The panel above the prompt, or its data for an app that asked for it. Undefined when there's nothing to draw.
 export async function drawPanel($: EngineInterface, e: RenderInput<'AbovePrompt'>): Promise<RenderElement | undefined> {
-  const isData = isRemoteRender(e.props)
+  const isData = isDataRequest(e.props)
   const [shown, current, now] = await Promise.all([readView($), readSettings($), $.clock.now()])
   const { mcp: servers, context: ctx } = shown
   if (!isData && (e.props.hasSurvey || (!shown.reading && servers.length === 0 && !ctx))) return undefined
   if (isData) noteAppWatching($, now)
   const tokens = layoutOf(current.order)
   const isTerminal = e.surface === 'terminal'
-  // Read only when shown: reading it makes its changes redraw the panel.
-  const caffeine = tokens.includes('cache') || tokens.includes('caffeine') ? await readCaffeine($, shown.caffeine) : CAFFEINE_OFF
+  // Read only when shown or asked for as data: reading it makes its changes redraw the panel.
+  const isCaffeineShown = isData || tokens.includes('cache') || tokens.includes('caffeine')
+  const caffeine = isCaffeineShown ? await readCaffeine($, shown.caffeine) : CAFFEINE_OFF
   const { fade: isFading, contextColors: colorMode, cacheMode } = current
   const cache = withCaffeine(shown.promptCache, caffeine)
   rearmCacheRedrawIfMoved($, cache, tokens.includes('cache'), isTerminal)
@@ -43,7 +44,7 @@ export async function drawPanel($: EngineInterface, e: RenderInput<'AbovePrompt'
   const contextSpan = ctx && isFading && colorMode === 'single' ? contextPromptSpan(ctx, shown.contextStart) : undefined
   const { Box, Text } = $.ui.resolve(e)
   if (isData) {
-    const view = remoteView({
+    const data = modData({
       tokens,
       limits,
       spanOf,
@@ -57,7 +58,7 @@ export async function drawPanel($: EngineInterface, e: RenderInput<'AbovePrompt'
       isStale,
       now,
     })
-    return <Text>{JSON.stringify(view)}</Text>
+    return <Text>{JSON.stringify(data)}</Text>
   }
 
   const rows = rowsFor({ Box, Text, isTerminal, palette: PALETTES[current.theme], colorMode, now, isStale })

@@ -17,7 +17,7 @@ const FETCHED_KINDS = ['five_hour', 'seven_day']
 const STALE_MS = 2 * MINUTE_MS
 // Overnight, with no prompt in any session for IDLE_AFTER_MS, the endpoint is asked every IDLE_STALE_MS instead,
 // unless cache-caffeine is on (it pauses by these figures while you're away), the session is open in Claude's mobile
-// app, or an app draws the panel from its data (noteAppWatching). Typing alone can't end it: mods hear no keystrokes in VS Code.
+// app, or an app reads the panel's data (noteAppWatching). Typing alone can't end it: mods hear no keystrokes in VS Code.
 const IDLE_AFTER_MS = 2 * 60 * MINUTE_MS
 const IDLE_STALE_MS = 15 * MINUTE_MS
 const ACTIVE_KEY = 'lastActiveAt'

@@ -88,41 +88,44 @@ export type CaffeineStatus = 'off' | 'on' | 'waiting' | 'warm' | 'poke' | 'pause
 export type Span = { from: number; to: number }
 
 /**
- * One limit as a remote app draws it. `span` is the stretch drawn bright, in percent of the limit; the fill outside it
- * is faint. `resetsIn` is the countdown as of the render. `isMissing`: the layout places it, but no reading has it yet.
+ * One limit as an app draws it. `section` is the layout section that draws it; a limit without one (a spend limit) is
+ * drawn under the panel's grid. `span` is the stretch drawn bright; absent, all of the fill is bright. `resetsIn` is
+ * the countdown as of the render. `isMissing`: the layout places it, but no reading has it yet.
  */
-export type RemoteLimit = {
+export type PanelLimit = {
   kind: string
   label: string
+  section?: Section
   percentUsed?: number
   resetsAt?: string
   resetsIn?: string
-  span?: { from: number; to: number }
+  span?: Span
   isMissing?: true
 }
 
 /**
- * The panel's state for VSCRC, sent as JSON when it renders AbovePrompt with `props.vscrc` set. `sections` lists the
- * layout's sections in order, each once. Context segments keep their order: `dialog` colours them by position.
- * `context.span`, in percent of the window, is the stretch the `single` bar draws bright; absent, all of it is bright.
- * With fading off no bar carries a span. `isStale`: the limits' reading is over 5 minutes old, and the panel greys them.
+ * The panel's state as data, for an app that draws it itself or reads its figures. `layout` is the layout the panel
+ * draws, `|` starting each column and a section repeated where it spans (see OrderToken); `sections` lists its sections
+ * in order, each once. `limits` holds every limit known, whatever the layout, in the panel's order. Context segments
+ * keep their order: `dialog` colours them by position. `context.span`, in percent of the window, is the stretch the
+ * `single` bar draws bright; absent, all of it is bright. With fading off no bar carries a span. `isStale`: the
+ * limits' reading is over 5 minutes old, and the panel greys them.
  */
-export type RemoteView = {
-  vscrc: 'usage-bars'
-  v: number
+export type PanelData = {
+  layout: OrderToken[]
   sections: Section[]
-  limits: RemoteLimit[]
+  limits: PanelLimit[]
   isStale?: true
   contextColors: ContextColors
   context: {
     percent: number
     used: number
     max: number
-    span?: { from: number; to: number }
+    span?: Span
     segments: Omit<ContextSegment, 'color'>[]
   } | null
   mcp: { name: string; isConnected: boolean; problem?: McpProblem; text: string }[]
-  caffeine: { status: string; text: string }
+  caffeine: { status: CaffeineStatus; text: string }
   /**
    * `percentLeft` of the cache's life and `text`, the time left, `cold` or `expired`, as of the render; null before a
    * reading. `percentFilled` is the share the bar draws filled in its `mode`.
@@ -136,6 +139,22 @@ export type RemoteView = {
     text: string
   } | null
 }
+
+/**
+ * A mod's answer when an app renders a component with `props.modData` set to the envelope version it reads, the number
+ * 1: one Text holding this object as JSON, in place of the component's boxes. Each mod answers in its own row of the
+ * area above the prompt. `modData` is the envelope's version, `plugin` names the mod, and `version` is the
+ * version of the shape of `data`, which is the mod's own.
+ */
+export type ModData<Plugin extends string, Version extends number, Data> = {
+  modData: 1
+  plugin: Plugin
+  version: Version
+  data: Data
+}
+
+/** What usage-bars answers for AbovePrompt. */
+export type UsageBarsModData = ModData<'usage-bars', 2, PanelData>
 
 declare module 'claude-code' {
   interface PluginState {

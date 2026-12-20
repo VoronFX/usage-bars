@@ -139,16 +139,27 @@ Mods can't detect whether your editor theme is light or dark, so the bars use VS
 - Limits come from the rate-limit data Claude Code already receives with each response.
 - A session only sees the readings from its own requests. All open sessions share their latest reading through the plugin store, so an idle window catches up within 15 seconds when another session spends the plan. A limit missing from a reading keeps its last value until it resets, and a limit whose reset time has passed shows 0%.
 - When the newest reading is over 2 minutes old (every window idle, or the plan used on claude.ai or another machine), one open session asks the usage endpoint that `/usage` reads, with Claude Code's own login. That's at most one request per 2 minutes across all windows, retried after 30 seconds on failure (a window just opened may not have refreshed its login yet) and after 10 minutes if rate-limited. It's skipped without a subscription login.
-- Overnight, once no session has had a prompt for 2 hours, that request is made every 15 minutes instead, unless cache-caffeine is on (it pauses by these figures while you're away) or the VSCRC phone app is drawing the panel. The next prompt brings back the 2-minute pace. Mods don't hear typing in VS Code, so until then the bars may be up to 15 minutes old, and grey.
+- Overnight, once no session has had a prompt for 2 hours, that request is made every 15 minutes instead, unless cache-caffeine is on (it pauses by these figures while you're away) the session is open in Claude's mobile app, or an app reads the panel's data (see [In other apps](#in-other-apps)). The next prompt brings back the 2-minute pace. Mods don't hear typing in VS Code, so until then the bars may be up to 15 minutes old, and grey.
 - The cache bar reads the prompt cache's expiry time that Claude Code reports after each request, or the VoronFX cache-caffeine's `warmUntil` where that is later: a fork poke reads the cache, but Claude Code times the cache from its own last request in the conversation. While it's warm and the bar is in the layout, the panel redraws as often as the bar or its countdown visibly changes: at each 2% of the cache's life (one cell in the terminal), at least at each minute the countdown shows, and every 5 seconds in its last minute.
 - The context categories are estimated locally from the last response. It doesn't send a token-count request on every turn. They're read again, with the cache's expiry, at each prompt, after each model request of a turn, and after a compaction, `/clear` or rewind, so neither waits for the turn to end. They're also read when an MCP server brings or takes away tools, which is checked every 15 seconds.
 - MCP status comes from which servers currently have tools. Servers that failed to connect or wait on sign-in are noted as Claude Code connects them at the session's start, then checked every 15 seconds; a server already failing when the mod was installed or reloaded shows from the next session. Servers turned off or with no tools are hidden.
 
 The panel draws with native boxes in graphical surfaces (VS Code, Desktop) and falls back to block-character bars in the terminal.
 
-### On a phone
+### In other apps
 
-VSCRC, a VS Code remote for Android, shows the panel in its app. It asks Claude Code to render the area above the prompt with a `vscrc` prop, and the mod answers with its state as JSON instead of boxes, the context bar's color mode and bright span included (`RemoteView` in [types/index.d.ts](types/index.d.ts)). The app draws the sections your layout lists in one column.
+An app that shows Claude Code sessions in its own interface, such as a phone remote for VS Code, can draw the panel natively from its data. It renders the area above the prompt (component `AbovePrompt`) with the prop `modData: 1`, the version of the envelope it reads, and the mod answers with a single `Text` that holds JSON instead of boxes:
+
+```json
+{ "modData": 1, "plugin": "usage-bars", "version": 2,
+  "data": { "layout": [], "sections": [], "limits": [], "context": {}, "cache": {}, "mcp": [], "caffeine": {} } }
+```
+
+- `modData` is the version of the envelope. It names no app or mod: each mod answers in its own row of that area, so other mods can answer the same request with their own `plugin` and `data`, and the app reads every `Text` whose JSON has `modData`.
+- `version` is the version of the shape of `data`. `UsageBarsModData` in [types/index.d.ts](types/index.d.ts) describes it: your layout, columns and spans included, and the sections it lists, with the figures, countdowns and bright spans the panel draws. `limits` holds every limit known whatever the layout, each naming its section, so an app can show the panel as you set it up or just read the figures.
+- An app asking for the data counts as someone watching the panel, so the limits keep their 2-minute refresh overnight.
+
+Other mods can read the values the panel is drawn from in `$.state` under `usage-bars` (`PluginState` in the same file). cache-caffeine reads `reading` this way.
 
 ## Install
 
