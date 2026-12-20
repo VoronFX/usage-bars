@@ -81,6 +81,12 @@ export type CacheMode = 'drain' | 'fill'
 /** What `/usage-bars` sets. An empty `order` is the default layout. */
 export type Settings = { order: OrderToken[]; theme: Theme; contextColors: ContextColors; fade: boolean; cacheMode: CacheMode }
 
+/** What the cache-caffeine plugin is doing, as its `view` (the VoronFX fork) or its `brew` (the original) says. */
+export type CaffeineStatus = 'off' | 'on' | 'waiting' | 'warm' | 'poke' | 'paused' | 'cold'
+
+/** The stretch of a bar drawn bright, in percent of the bar; the fill outside it is drawn faint. */
+export type Span = { from: number; to: number }
+
 /**
  * One limit as a remote app draws it. `span` is the stretch drawn bright, in percent of the limit; the fill outside it
  * is faint. `resetsIn` is the countdown as of the render. `isMissing`: the layout places it, but no reading has it yet.

@@ -176,7 +176,7 @@ claude plugin update usage-bars@voronfx
 
 Auto-update is off by default for third-party marketplaces. To turn it on, go to `/plugin` → Marketplaces.
 
-> Mods run unsandboxed with your user permissions. Read [hooks/register.tsx](hooks/register.tsx) before installing. It's a single file.
+> Mods run unsandboxed with your user permissions. Read the [hooks](hooks) folder before installing. [register.tsx](hooks/register.tsx) lists every hook the mod adds, and each module it imports handles one part of the panel.
 
 ## Development
 
@@ -184,13 +184,19 @@ Auto-update is off by default for third-party marketplaces. To turn it on, go to
 .claude-plugin/plugin.json       plugin manifest
 .claude-plugin/marketplace.json  makes this repo installable as a marketplace
 hooks/hooks.json                 registers the mod module
-hooks/register.tsx               the mod
+hooks/register.tsx               the mod's entry: which hooks run what
+hooks/data/                      what the panel shows: limits, usage polling, prompt marks, context, cache, MCP, caffeine
+hooks/ui/                        the panel: rows, palette, redraws, and its data for other apps
+hooks/command.ts, settings.ts    /usage-bars and the settings it keeps
+hooks/layout.ts                  the layout grid and its span rules
 hooks/demo.ts                    sample data for /usage-bars demo
-types/index.d.ts                 plugin state types
-tests/                           render and command tests
+types/index.d.ts                 plugin state and app data types
+tests/                           tests per area; helpers.tsx holds the shared fakes
 previews/                        screenshots, each named after the command it shows
 previews/capture/                takes the screenshots in a real VS Code
 ```
+
+The engine traces `$` and the plugin's state through the module files and refuses to load other forms. Outside `register.tsx`, a function that takes `$` must be a `function` declaration, not an arrow function. Each atom is declared in the one module that reads and writes it, and other modules call that module's functions.
 
 To try local changes, load the folder directly:
 
