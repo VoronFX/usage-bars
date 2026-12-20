@@ -159,7 +159,9 @@ export type UsageBarsModData = ModData<'usage-bars', 2, PanelData>
 declare module 'claude-code' {
   interface PluginState {
     'usage-bars': {
+      /** Public: other mods may read it. Fields are only added; a breaking change moves it to a new key. */
       reading: Reading | null
+      /** Public, as `reading` is. */
       windowStart: WindowStart | null
       promptStart: PromptMark | null
       /** Null while the prompt runs. */

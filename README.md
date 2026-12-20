@@ -159,7 +159,19 @@ An app that shows Claude Code sessions in its own interface, such as a phone rem
 - `version` is the version of the shape of `data`. `UsageBarsModData` in [types/index.d.ts](types/index.d.ts) describes it: your layout, columns and spans included, and the sections it lists, with the figures, countdowns and bright spans the panel draws. `limits` holds every limit known whatever the layout, each naming its section, so an app can show the panel as you set it up or just read the figures.
 - An app asking for the data counts as someone watching the panel, so the limits keep their 2-minute refresh overnight.
 
-Other mods can read the values the panel is drawn from in `$.state` under `usage-bars` (`PluginState` in the same file). cache-caffeine reads `reading` this way.
+### For other mods
+
+Other mods can read two of usage-bars' values from Claude Code's session state with `$.state.get`:
+
+- `usage-bars.reading`: the latest 5-hour, weekly and other limit figures, shared by all open sessions and polled while they're idle. cache-caffeine pauses by it.
+- `usage-bars.windowStart`: the weekly figure when the current 5-hour window began.
+
+Their types are in `PluginState` in [types/index.d.ts](types/index.d.ts). Read them without a `dependencies` entry, so your mod still loads without usage-bars, and check their shape. They follow these rules:
+
+- Fields are only added. Ignore the ones you don't know.
+- A breaking change moves the value to a new key, so a reader that finds nothing falls back as it would without usage-bars.
+
+The other keys are internal and may change in any release.
 
 ## Install
 
