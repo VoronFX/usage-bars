@@ -1,4 +1,4 @@
-# claude-vscode-usage-bars
+# usage-bars
 
 An unofficial Claude Code mod that shows your plan limits, context window and MCP server status in a compact panel above the prompt, so you don't have to open `/usage` or `/context` to check them.
 
@@ -155,14 +155,14 @@ VSCRC, a VS Code remote for Android, shows the panel in its app. It asks Claude 
 Requires a Claude Code build with mod support (VS Code extension 2.1.299+, CLI 2.1.287+).
 
 ```sh
-claude plugin marketplace add VoronFX/claude-vscode-usage-bars
+claude plugin marketplace add VoronFX/usage-bars
 claude plugin install usage-bars@voronfx
 ```
 
 Or, from inside a session:
 
 ```
-/plugin marketplace add VoronFX/claude-vscode-usage-bars
+/plugin marketplace add VoronFX/usage-bars
 /plugin install usage-bars@voronfx
 ```
 
