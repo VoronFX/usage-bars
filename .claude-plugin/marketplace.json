@@ -1,6 +1,6 @@
 {
   "name": "voronfx",
-  "owner": { "name": "Igor Voronin" },
+  "owner": { "name": "Ihor Voronin" },
   "description": "Plan limit, context window and MCP status bars above the Claude Code prompt",
   "plugins": [
     {
