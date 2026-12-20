@@ -1,6 +1,6 @@
 {
   "name": "usage-bars",
-  "version": "0.21.0",
+  "version": "0.22.0",
   "author": { "name": "Ihor Voronin" },
   "description": "Plan limits (5h, week, Fable), context window, context categories and MCP status above the prompt, in a layout you set with /usage-bars layout",
   "types": "./types/index.d.ts"
