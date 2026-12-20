@@ -175,18 +175,19 @@ The other keys are internal and may change in any release.
 
 ## Install
 
-Requires a Claude Code build with mod support (VS Code extension 2.1.299+, CLI 2.1.287+).
+Requires a Claude Code build with mod support (VS Code extension 2.1.299+, CLI 2.1.287+). usage-bars is installed from [VoronFX/claude-plugins](https://github.com/VoronFX/claude-plugins), the marketplace that lists all of my plugins.
+
+In a session:
+
+```
+/plugin install usage-bars --marketplace VoronFX/claude-plugins
+```
+
+Or from a terminal:
 
 ```sh
-claude plugin marketplace add VoronFX/usage-bars
+claude plugin marketplace add VoronFX/claude-plugins
 claude plugin install usage-bars@voronfx
-```
-
-Or, from inside a session:
-
-```
-/plugin marketplace add VoronFX/usage-bars
-/plugin install usage-bars@voronfx
 ```
 
 Then run `/reload-plugins` or start a new session.
@@ -194,6 +195,7 @@ Then run `/reload-plugins` or start a new session.
 ### Update
 
 ```sh
+claude plugin marketplace update voronfx
 claude plugin update usage-bars@voronfx
 ```
 
@@ -205,7 +207,6 @@ Auto-update is off by default for third-party marketplaces. To turn it on, go to
 
 ```
 .claude-plugin/plugin.json       plugin manifest
-.claude-plugin/marketplace.json  makes this repo installable as a marketplace
 hooks/hooks.json                 registers the mod module
 hooks/register.tsx               the mod's entry: which hooks run what
 hooks/data/                      what the panel shows: limits, usage polling, prompt marks, context, cache, MCP, caffeine
@@ -228,6 +229,8 @@ claude --plugin-dir .
 claude plugin validate .
 claude plugin test .
 ```
+
+To have every session load your copy and reload it as you save, VS Code's included, uninstall the plugin and set `CLAUDE_CODE_PLUGIN_DIRS` to the folder in the `env` block of `~/.claude/settings.json`.
 
 ### Retaking the previews
 
